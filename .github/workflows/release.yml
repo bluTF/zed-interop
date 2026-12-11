@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check tag, changelog and CI
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        name: Compare the tag with the versions in the manifests
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for file in extension.toml Cargo.toml server/Cargo.toml; do
+            found=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$file" | head -n 1)
+            if [ "$found" != "$version" ]; then
+              echo "::error file=$file::version is $found, but the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check that CHANGELOG.md has notes for this version
+        run: .github/release-notes.sh "${{ steps.version.outputs.version }}"
+      - name: Check that CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/ci-passed.sh "$GITHUB_SHA"
+      - name: Delete the tag
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$GITHUB_REF_NAME"
+
+  release:
+    name: Create GitHub release
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Extract the release notes from CHANGELOG.md
+        run: .github/release-notes.sh "${{ needs.check.outputs.version }}" > "$RUNNER_TEMP/notes.md"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --verify-tag
