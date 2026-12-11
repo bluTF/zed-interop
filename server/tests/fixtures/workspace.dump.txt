@@ -1,0 +1,90 @@
+file	cpp/Sym.cc	C/C++
+item	cpp/Sym.cc:1:24	export	Java_p_Sym_m__I	public	keys=Java_p_Sym_m,Java_p_Sym_m__I	links=0
+file	cpp/csharp/native.c	C/C++
+item	cpp/csharp/native.c:4:5	export	cs_add	public	keys=cs_add	links=2
+item	cpp/csharp/native.c:8:6	export	cs_renamed	public	keys=cs_renamed	links=1
+item	cpp/csharp/native.c:16:5	export	cs_textW	public	keys=cs_textW	links=1
+item	cpp/csharp/native.c:20:5	export	cs_exactW	public	keys=cs_exactW	links=0
+file	cpp/csharp/window.cpp	C/C++
+item	cpp/csharp/window.cpp:17:16	export	cs_in_namespace	public	keys=cs_in_namespace	links=1
+file	cpp/include/api.h	C/C++
+file	cpp/jvm/Paint.cc	C/C++
+item	cpp/jvm/Paint.cc:9:36	export	Java_org_p_PaintKt_Paint_1nMake	public	keys=Java_org_p_PaintKt_Paint_1nMake	links=1
+item	cpp/jvm/Paint.cc:13:35	export	Java_org_p_PaintKt_Paint_1nOverloaded__I	public	keys=Java_org_p_PaintKt_Paint_1nOverloaded,Java_org_p_PaintKt_Paint_1nOverloaded__I	links=1
+item	cpp/jvm/Paint.cc:17:35	export	Java_org_p_PaintKt_Paint_1nPublic	public	keys=Java_org_p_PaintKt_Paint_1nPublic	links=1
+item	cpp/jvm/Paint.cc:19:36	export	Java_p_RefCnt__1nGetFinalizer	public	keys=Java_p_RefCnt__1nGetFinalizer	links=1
+item	cpp/jvm/Paint.cc:23:35	export	Java_p_OpenGLApi_glFinish	public	keys=Java_p_OpenGLApi_glFinish	links=1
+item	cpp/jvm/Paint.cc:25:35	export	Java_p_OpenGLApi_00024Inner_inner	public	keys=Java_p_OpenGLApi_00024Inner_inner	links=1
+item	cpp/jvm/Paint.cc:27:35	export	Java_p_EmptyKt_later	public	keys=Java_p_EmptyKt_later	links=1
+item	cpp/jvm/Paint.cc:29:35	export	Java_p_Bindings_real	public	keys=Java_p_Bindings_real	links=1
+item	cpp/jvm/Paint.cc:31:35	export	Java_p_Bindings_renamed	public	keys=Java_p_Bindings_renamed	links=1
+item	cpp/jvm/Paint.cc:33:36	export	Java_org_example_Outer_make	public	keys=Java_org_example_Outer_make	links=1
+item	cpp/jvm/Paint.cc:37:35	export	Java_org_example_Outer_00024Inner_draw_1it	public	keys=Java_org_example_Outer_00024Inner_draw_1it	links=1
+item	cpp/jvm/Paint.cc:40:35	export	Java_p_Dead_f	public	keys=Java_p_Dead_f	links=0
+file	cpp/jvm/Utf.cc	C/C++
+item	cpp/jvm/Utf.cc:1:45	export	Java_p_UtfKt_utf	public	keys=Java_p_UtfKt_utf	links=1
+file	cpp/native/Paint.cc	C/C++
+item	cpp/native/Paint.cc:3:20	export	org_p_Paint__1nMake	public	keys=org_p_Paint__1nMake	links=1
+item	cpp/native/Paint.cc:7:32	export	f	public	keys=f	links=0
+item	cpp/native/Paint.cc:8:6	export	g	public	keys=g	links=0
+file	csharp/Sample/Exports.cs	C#
+item	csharp/Sample/Exports.cs:11:27	export	Export	public	keys=cs_export	links=1
+item	csharp/Sample/Exports.cs:14:28	export	Hello	public	keys=Java_p_CSharpBridge_hello	links=1
+file	csharp/Sample/Internal/NativeMethods.Calls.cs	C#
+file	csharp/Sample/Internal/NativeMethods.cs	C#
+item	csharp/Sample/Internal/NativeMethods.cs:12:30	import	cs_add	public	keys=cs_add,cs_addA	links=1
+item	csharp/Sample/Internal/NativeMethods.cs:16:34	import	Renamed	public	keys=cs_renamed	links=1
+item	csharp/Sample/Internal/NativeMethods.cs:23:31	import	RustSym	public	keys=rust_sym,rust_symA	links=1
+item	csharp/Sample/Internal/NativeMethods.cs:27:24	import	cs_missing	private	keys=cs_missing,cs_missingA	links=0
+item	csharp/Sample/Internal/NativeMethods.cs:31:31	import	Computed	public	keys=	links=0
+item	csharp/Sample/Internal/NativeMethods.cs:41:30	import	AddByConstant	public	keys=cs_add,cs_addA	links=1
+file	csharp/Sample/Internal/Win32.cs	C#
+item	csharp/Sample/Internal/Win32.cs:10:31	import	GetWindowRect	public	keys=GetWindowRect	links=0
+item	csharp/Sample/Internal/Win32.cs:13:33	import	SetFocus	public	keys=SetFocus	links=0
+item	csharp/Sample/Internal/Win32.cs:16:33	import	GetFocus	public	keys=GetFocus	links=0
+item	csharp/Sample/Internal/Win32.cs:19:30	import	cs_in_namespace	public	keys=cs_in_namespace,cs_in_namespaceA	links=1
+item	csharp/Sample/Internal/Win32.cs:22:30	import	cs_hidden	public	keys=cs_hidden,cs_hiddenA	links=0
+item	csharp/Sample/Internal/Win32.cs:25:30	import	cs_static	public	keys=cs_static,cs_staticA	links=0
+item	csharp/Sample/Internal/Win32.cs:29:30	import	cs_text	public	keys=cs_text,cs_textW	links=1
+item	csharp/Sample/Internal/Win32.cs:32:30	import	cs_exact	public	keys=cs_exact	links=0
+file	csharp/Sample/Mat.cs	C#
+file	java/org/example/Outer.java	Java
+item	java/org/example/Outer.java:4:30	import	make	private	keys=Java_org_example_Outer_make	links=1
+item	java/org/example/Outer.java:7:24	import	draw_it	public	keys=Java_org_example_Outer_00024Inner_draw_1it	links=1
+file	java/p/CSharpBridge.java	Java
+item	java/p/CSharpBridge.java:5:29	import	hello	public	keys=Java_p_CSharpBridge_hello	links=1
+file	java/p/RustBridge.java	Java
+item	java/p/RustBridge.java:4:29	import	hello	public	keys=Java_p_RustBridge_hello	links=1
+file	kotlin/org/p/Paint.kt	Kotlin
+item	kotlin/org/p/Paint.kt:4:22	import	Paint_nMake	private	keys=Java_org_p_PaintKt_Paint_1nMake,org_p_Paint__1nMake	links=2
+item	kotlin/org/p/Paint.kt:6:22	import	Paint_nOverloaded	private	keys=Java_org_p_PaintKt_Paint_1nOverloaded	links=1
+item	kotlin/org/p/Paint.kt:8:14	import	Paint_nPublic	public	keys=Java_org_p_PaintKt_Paint_1nPublic	links=1
+file	kotlin/org/p/PaintUser.kt	Kotlin
+file	kotlin/p/Asym.kt	Kotlin
+item	kotlin/p/Asym.kt:5:14	import	m	public	keys=Java_p_AsymKt_m,Java_p_Sym_m	links=0
+file	kotlin/p/CSharpSymbols.kt	Kotlin
+item	kotlin/p/CSharpSymbols.kt:5:14	import	csExport	public	keys=Java_p_CSharpSymbolsKt_csExport,cs_export	links=1
+file	kotlin/p/Empty.kt	Kotlin
+item	kotlin/p/Empty.kt:4:14	import	later	public	keys=Java_p_EmptyKt_later	links=1
+file	kotlin/p/Missing.kt	Kotlin
+item	kotlin/p/Missing.kt:4:14	import	missing	public	keys=Java_p_MissingKt_missing,missing_symbol	links=0
+file	kotlin/p/OpenGLApi.kt	Kotlin
+item	kotlin/p/OpenGLApi.kt:4:18	import	glFinish	public	keys=Java_p_OpenGLApi_glFinish	links=1
+item	kotlin/p/OpenGLApi.kt:7:22	import	inner	public	keys=Java_p_OpenGLApi_00024Inner_inner	links=1
+file	kotlin/p/RefCnt.jvm.kt	Kotlin
+item	kotlin/p/RefCnt.jvm.kt:8:22	import	_nGetFinalizer	public	keys=Java_p_RefCnt_00024Companion__1nGetFinalizer,Java_p_RefCnt__1nGetFinalizer	links=1
+file	kotlin/p/RustSymbols.kt	Kotlin
+item	kotlin/p/RustSymbols.kt:4:14	import	rustSym	public	keys=Java_p_RustSymbolsKt_rustSym,rust_sym	links=1
+item	kotlin/p/RustSymbols.kt:7:14	import	renamed	public	keys=Java_p_RustSymbolsKt_renamed,renamed_sym	links=1
+item	kotlin/p/RustSymbols.kt:11:14	import	notExported	public	keys=Java_p_RustSymbolsKt_notExported,not_exported	links=0
+file	kotlin/p/Utf.kt	Kotlin
+item	kotlin/p/Utf.kt:3:24	import	utf	public	keys=Java_p_UtfKt_utf	links=1
+file	kotlin/p/bindings.kt	Kotlin
+item	kotlin/p/bindings.kt:5:14	import	real	public	keys=Java_p_Bindings_real	links=1
+item	kotlin/p/bindings.kt:8:14	import	original	public	keys=Java_p_Bindings_renamed	links=1
+file	kotlin/web/Js.kt	Kotlin
+item	kotlin/web/Js.kt:3:14	import	jsOnly	public	keys=Java_web_JsKt_jsOnly	links=0
+file	rust/src/lib.rs	Rust
+item	rust/src/lib.rs:9:24	export	Java_p_RustBridge_hello	public	keys=Java_p_RustBridge_hello	links=1
+item	rust/src/lib.rs:15:19	export	rust_sym	public	keys=rust_sym	links=2
+item	rust/src/lib.rs:22:15	export	x	public	keys=renamed_sym	links=1

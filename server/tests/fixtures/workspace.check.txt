@@ -1,0 +1,32 @@
+Indexed 7 C/C++, 3 Java, 12 Kotlin, 1 Rust and 5 C# files in <time>.
+
+JVM native declarations with an implementation: 17/21 (81.0%)
+  @ExternalSymbolName targets found: 4/7 (57.1%)
+P/Invoke entry points found: 6/13 (46.2%)
+JNI functions (Java_*) with a declaration: 14/16 (87.5%)
+Implementations linked via @ExternalSymbolName: 4
+Implementations linked via P/Invoke: 5
+
+JVM native declarations without implementation (4, first 4):
+  kotlin/p/Asym.kt:5  m
+  kotlin/p/Missing.kt:4  missing
+  kotlin/p/RustSymbols.kt:11  notExported
+  kotlin/web/Js.kt:3  jsOnly
+
+@ExternalSymbolName targets not found (3, first 3):
+  kotlin/p/Asym.kt:5  Java_p_Sym_m
+  kotlin/p/Missing.kt:4  missing_symbol
+  kotlin/p/RustSymbols.kt:11  not_exported
+
+P/Invoke entry points not found (7, first 7):
+  csharp/Sample/Internal/NativeMethods.cs:27  cs_missing
+  csharp/Sample/Internal/Win32.cs:10  GetWindowRect
+  csharp/Sample/Internal/Win32.cs:13  SetFocus
+  csharp/Sample/Internal/Win32.cs:16  GetFocus
+  csharp/Sample/Internal/Win32.cs:22  cs_hidden
+  csharp/Sample/Internal/Win32.cs:25  cs_static
+  csharp/Sample/Internal/Win32.cs:32  cs_exact
+
+JNI functions without declaration (2, first 2):
+  cpp/Sym.cc:1  Java_p_Sym_m__I
+  cpp/jvm/Paint.cc:40  Java_p_Dead_f

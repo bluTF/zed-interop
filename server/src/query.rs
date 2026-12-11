@@ -1,0 +1,797 @@
+//! The query engine: resolves the identifier under the cursor to endpoints (or to link keys),
+//! and answers navigation requests with their counterparts on the other side of the language
+//! boundary and the callers of declarations. It only knows roles, keys and the language
+//! registry's name scopes, never a specific language or connection.
+
+use std::borrow::Cow;
+use std::cell::LazyCell;
+use std::collections::HashMap;
+use std::num::NonZero;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use lsp_types::{Location, Position, Range, Uri};
+
+use crate::index::Index;
+use crate::lang::{self, NameScope};
+use crate::lex;
+use crate::link;
+use crate::model::{EndpointId, FileFacts, FileId, Item, LinkKey, Role, Span, Visibility};
+use crate::text::LineIndex;
+use crate::uri;
+
+/// Where queries read source text from (from several threads at once).
+pub(crate) trait Sources: Sync {
+    /// Current text of `path`: the open document if any, else the file on disk.
+    fn read(&self, path: &Path) -> Option<Cow<'_, str>>;
+}
+
+/// Go to Definition and Go to Implementation: the counterparts of what the cursor is on.
+pub(crate) fn counterparts(
+    index: &Index,
+    sources: &dyn Sources,
+    path: &Path,
+    position: Position,
+) -> Vec<Location> {
+    let Some(resolution) = resolve(index, sources, path, position) else {
+        return Vec::new();
+    };
+    counterpart_ids(index, &resolution)
+        .into_iter()
+        .filter_map(|id| location(index, id))
+        .collect()
+}
+
+/// Find All References: the counterparts, each followed by its callers if its language
+/// searches callers. Declarations are never returned for themselves, so results the
+/// language's own server finds are not repeated.
+pub(crate) fn references(
+    index: &Index,
+    sources: &dyn Sources,
+    path: &Path,
+    position: Position,
+) -> Vec<Location> {
+    let Some(resolution) = resolve(index, sources, path, position) else {
+        return Vec::new();
+    };
+    let ids = counterpart_ids(index, &resolution);
+    // Counterparts often share a name (overloads) and so search the same files: read each file
+    // once. `plans` maps each counterpart to its (file, search) slots.
+    let mut files: Vec<FileSearches> = Vec::new();
+    let mut file_slots: HashMap<FileId, usize> = HashMap::new();
+    let plans: Vec<Vec<(usize, usize)>> = ids
+        .iter()
+        .map(|id| {
+            caller_searches(index, *id)
+                .into_iter()
+                .map(|search| {
+                    let file_slot = *file_slots.entry(search.file).or_insert_with(|| {
+                        files.push(FileSearches {
+                            file: search.file,
+                            searches: Vec::new(),
+                        });
+                        files.len() - 1
+                    });
+                    let searches = &mut files[file_slot].searches;
+                    let search_slot = searches
+                        .iter()
+                        .position(|known| *known == search)
+                        .unwrap_or_else(|| {
+                            searches.push(search);
+                            searches.len() - 1
+                        });
+                    (file_slot, search_slot)
+                })
+                .collect()
+        })
+        .collect();
+    let found = parallel_map(&files, |file| file.run(index, sources));
+    let mut locations = Vec::new();
+    for (id, plan) in ids.iter().zip(&plans) {
+        locations.extend(location(index, *id));
+        let name_range = index.endpoint(*id).name_range;
+        for &(file_slot, search_slot) in plan {
+            let Some(calls) = &found[file_slot] else {
+                continue;
+            };
+            let own = files[file_slot].file == id.file;
+            locations.extend(
+                calls.ranges[search_slot]
+                    .iter()
+                    .filter(|range| !(own && **range == name_range))
+                    .map(|range| Location::new(calls.uri.clone(), *range)),
+            );
+        }
+    }
+    locations
+}
+
+/// What the identifier under the cursor stands for.
+enum Resolution {
+    /// Indexed endpoints, in resolution order.
+    Endpoints(Vec<EndpointId>),
+    /// Link keys of a symbol named under the cursor, held by a synthetic item of `role`.
+    Keys { role: Role, keys: Vec<LinkKey> },
+}
+
+fn resolve(
+    index: &Index,
+    sources: &dyn Sources,
+    path: &Path,
+    position: Position,
+) -> Option<Resolution> {
+    let language = lang::language(lang::for_path(path)?);
+    let source = sources.read(path)?;
+    let offset = LineIndex::new(&source).offset(position)?;
+    // A string literal that spells a key names its endpoint.
+    if let Some(file_id) = index.file_id(path) {
+        let spelled: Vec<EndpointId> = index
+            .file(file_id)
+            .into_iter()
+            .flat_map(|file| file.endpoints.iter().enumerate())
+            .filter(|(_, endpoint)| {
+                let contains = |range: &Range| range.start <= position && position <= range.end;
+                endpoint.key_ranges.iter().any(contains)
+            })
+            .map(|(index, _)| EndpointId {
+                file: file_id,
+                index: index as u32,
+            })
+            .collect();
+        if !spelled.is_empty() {
+            return Some(Resolution::Endpoints(spelled));
+        }
+    }
+    let name = (language.name_at)(&source, offset)?.name;
+    let name = name.as_str();
+    match language.name_scope {
+        NameScope::Package { group } => {
+            let file_id = index.file_id(path)?;
+            let named = |file_id, include_private: bool| {
+                let file = index.file(file_id).into_iter();
+                file.flat_map(move |file| {
+                    file.endpoints
+                        .iter()
+                        .enumerate()
+                        .filter(move |(_, endpoint)| {
+                            endpoint.name == name
+                                && (include_private || endpoint.visibility != Visibility::Private)
+                        })
+                        .map(move |(index, _)| EndpointId {
+                            file: file_id,
+                            index: index as u32,
+                        })
+                })
+            };
+            let same_file: Vec<EndpointId> = named(file_id, true).collect();
+            if !same_file.is_empty() {
+                return Some(Resolution::Endpoints(same_file));
+            }
+            let package = index.file(file_id)?.package.as_deref().unwrap_or("");
+            // A call that the language's caller search would not attribute to a declaration
+            // of another file (`stream.Read(…)` for a C# `Read` declared in `Sys`, whose callers
+            // there write `Sys.Read(…)`) does not resolve to it, so Go to Definition and Find
+            // All References agree.
+            let at_cursor = |spans: Vec<Span>| {
+                spans
+                    .iter()
+                    .any(|span| span.start <= offset && offset <= span.end)
+            };
+            let unqualified_call = language
+                .find_calls
+                .filter(|find_calls| at_cursor(find_calls(&source, name, None)));
+            let attributed = |id: &EndpointId| {
+                unqualified_call.is_none_or(|find_calls| {
+                    let container = index.endpoint(*id).container.as_deref();
+                    container.is_none() || at_cursor(find_calls(&source, name, container))
+                })
+            };
+            let in_package = index
+                .namespace_files(group, package)
+                .iter()
+                .flat_map(|&other| named(other, false))
+                .filter(attributed)
+                .collect();
+            Some(Resolution::Endpoints(in_package))
+        }
+        NameScope::Symbol { role } => {
+            let item = Item {
+                role,
+                name: name.to_string(),
+                name_span: 0..0,
+                visibility: Visibility::Public,
+                annotations: Vec::new(),
+                containers: Vec::new(),
+                symbol: Some(name.to_string()),
+                string_spans: Vec::new(),
+            };
+            let facts = FileFacts {
+                path,
+                abi: language.abi,
+                package: None,
+                file_annotations: &[],
+            };
+            let keys = link::derive_keys(&facts, &item);
+            Some(Resolution::Keys { role, keys })
+        }
+    }
+}
+
+/// The counterparts of every resolved endpoint, concatenated in resolution order, or of the
+/// resolved keys (one sorted list).
+fn counterpart_ids(index: &Index, resolution: &Resolution) -> Vec<EndpointId> {
+    match resolution {
+        Resolution::Endpoints(ids) => ids.iter().flat_map(|id| index.counterparts(*id)).collect(),
+        Resolution::Keys { role, keys } => index.counterparts_of_keys(*role, keys),
+    }
+}
+
+/// A search for the calls of `name` in one file, with the language's `find_calls`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CallerSearch<'a> {
+    file: FileId,
+    name: &'a str,
+    qualifier: Option<&'a str>,
+}
+
+/// The caller searches of one file.
+struct FileSearches<'a> {
+    file: FileId,
+    searches: Vec<CallerSearch<'a>>,
+}
+
+/// The calls found in a file: its URI and, per search, the ranges of the calls.
+struct FileCalls {
+    uri: Uri,
+    ranges: Vec<Vec<Range>>,
+}
+
+impl FileSearches<'_> {
+    /// Reads the file once and runs its searches; `None` if no call is found. A file in which
+    /// a name does not occur as a word contains no call of it and is not lexed for it.
+    fn run(&self, index: &Index, sources: &dyn Sources) -> Option<FileCalls> {
+        let file = index.file(self.file)?;
+        let find_calls = lang::language(file.language).find_calls?;
+        let source = sources.read(&file.path)?;
+        let mut occurs: HashMap<&str, bool> = HashMap::new();
+        let lines = LazyCell::new(|| LineIndex::new(&source));
+        let ranges: Vec<Vec<Range>> = self
+            .searches
+            .iter()
+            .map(|search| {
+                let found = *occurs
+                    .entry(search.name)
+                    .or_insert_with(|| lex::contains_word(&source, search.name));
+                if !found {
+                    return Vec::new();
+                }
+                find_calls(&source, search.name, search.qualifier)
+                    .into_iter()
+                    .map(|span| lines.range(span.start, span.end))
+                    .collect()
+            })
+            .collect();
+        if ranges.iter().all(Vec::is_empty) {
+            return None;
+        }
+        Some(FileCalls {
+            uri: uri::from_path(&file.path)?,
+            ranges,
+        })
+    }
+}
+
+/// The searches for the call sites of an endpoint: by name in its file and, unless it is
+/// private, in the other files of its package (sorted by path); none if its language does not
+/// search callers. In the declaring file the declaration itself is found too.
+fn caller_searches(index: &Index, id: EndpointId) -> Vec<CallerSearch<'_>> {
+    let Some(file) = index.file(id.file) else {
+        return Vec::new();
+    };
+    let endpoint = index.endpoint(id);
+    let mut files = vec![id.file];
+    if endpoint.visibility != Visibility::Private
+        && let NameScope::Package { group } = lang::language(file.language).name_scope
+    {
+        let package = file.package.as_deref().unwrap_or("");
+        files.extend(
+            index
+                .namespace_files(group, package)
+                .iter()
+                .copied()
+                .filter(|other| *other != id.file),
+        );
+    }
+    files
+        .into_iter()
+        .filter(|file_id| {
+            index
+                .file(*file_id)
+                .is_some_and(|file| lang::language(file.language).find_calls.is_some())
+        })
+        .map(|file_id| CallerSearch {
+            file: file_id,
+            name: &endpoint.name,
+            qualifier: if file_id == id.file {
+                None
+            } else {
+                endpoint.container.as_deref()
+            },
+        })
+        .collect()
+}
+
+/// Below this many jobs, threads cost more than they save.
+const PARALLEL_JOBS: usize = 64;
+
+/// `jobs.iter().map(f)`, run on up to `available_parallelism()` threads that take the next job
+/// as they finish one, with the results in job order.
+fn parallel_map<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(jobs.len() / PARALLEL_JOBS + 1);
+    if threads <= 1 {
+        return jobs.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<(usize, R)> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = jobs.get(index) else {
+                            return done;
+                        };
+                        done.push((index, f(job)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("a search thread panicked"))
+            .collect()
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+fn location(index: &Index, id: EndpointId) -> Option<Location> {
+    let file = index.file(id.file)?;
+    let range = index.endpoint(id).name_range;
+    Some(Location::new(uri::from_path(&file.path)?, range))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const PAINT_KT: &str = "package org.p
+
+@ExternalSymbolName(\"org_p_Paint__1nMake\")
+private external fun Paint_nMake(): Long
+private external fun Paint_nOverloaded(x: Int)
+external fun Paint_nPublic()
+
+fun usePaint(): Long {
+    Paint_nPublic()
+    Paint_nOverloaded(1)
+    return Paint_nMake()
+}
+";
+    const ANOTHER_KT: &str = "package org.p
+
+fun another() = Paint_nPublic()
+";
+    const USER_KT: &str = "package org.p
+
+fun user() {
+    Paint_nMake()
+    // Paint_nPublic()
+    Paint_nPublic ()
+    val s = \"${Paint_nPublic()}\"
+}
+";
+    const OTHER_PACKAGE_KT: &str = "package org.q
+
+fun other() = Paint_nPublic()
+";
+    const OUTER_JAVA: &str = "package org.p;
+
+class Outer {
+  native void draw(int x);
+  void run() { draw(1); }
+}
+";
+    const JVM_PAINT_CC: &str = "extern \"C\" JNIEXPORT jlong JNICALL Java_org_p_PaintKt_Paint_1nMake(JNIEnv*, jclass) { return 0; }
+JNIEXPORT void JNICALL Java_org_p_PaintKt_Paint_1nOverloaded__I(JNIEnv*, jclass, jint) {}
+JNIEXPORT void JNICALL Java_org_p_PaintKt_Paint_1nPublic(JNIEnv*, jclass) {}
+JNIEXPORT void JNICALL Java_org_p_Outer_draw(JNIEnv*, jobject, jint) {}
+static int helper() { return 0; }
+";
+    const NATIVE_PAINT_CC: &str = "SKIKO_EXPORT void* org_p_Paint__1nMake() { return nullptr; }
+";
+
+    /// Source files kept in memory, standing in for open documents and the disk.
+    #[derive(Default)]
+    struct Memory {
+        files: HashMap<PathBuf, String>,
+    }
+
+    impl Sources for Memory {
+        fn read(&self, path: &Path) -> Option<Cow<'_, str>> {
+            self.files
+                .get(path)
+                .map(|text| Cow::Borrowed(text.as_str()))
+        }
+    }
+
+    struct Workspace {
+        index: Index,
+        sources: Memory,
+    }
+
+    impl Workspace {
+        fn new() -> Self {
+            let mut workspace = Self {
+                index: Index::default(),
+                sources: Memory::default(),
+            };
+            for (path, text) in [
+                ("/w/kotlin/org/p/Paint.kt", PAINT_KT),
+                ("/w/kotlin/org/p/Another.kt", ANOTHER_KT),
+                ("/w/kotlin/org/p/User.kt", USER_KT),
+                ("/w/kotlin/org/q/Other.kt", OTHER_PACKAGE_KT),
+                ("/w/java/org/p/Outer.java", OUTER_JAVA),
+                ("/w/cpp/jvm/Paint.cc", JVM_PAINT_CC),
+                ("/w/cpp/native/Paint.cc", NATIVE_PAINT_CC),
+            ] {
+                workspace.set(path, text);
+            }
+            workspace
+        }
+
+        fn set(&mut self, path: &str, text: &str) {
+            self.index.update(Path::new(path), text);
+            self.sources
+                .files
+                .insert(PathBuf::from(path), text.to_string());
+        }
+
+        /// Position `shift` bytes into the `occurrence`-th match of `needle` in `path`.
+        fn at(&self, path: &str, needle: &str, occurrence: usize, shift: usize) -> Position {
+            let text = &self.sources.files[Path::new(path)];
+            let (offset, _) = text
+                .match_indices(needle)
+                .nth(occurrence)
+                .unwrap_or_else(|| panic!("{needle:?} not found in {path}"));
+            LineIndex::new(text).position(offset + shift)
+        }
+
+        fn counterparts(&self, path: &str, position: Position) -> Vec<String> {
+            let locations = counterparts(&self.index, &self.sources, Path::new(path), position);
+            strings(&locations)
+        }
+
+        fn references(&self, path: &str, position: Position) -> Vec<String> {
+            let locations = references(&self.index, &self.sources, Path::new(path), position);
+            strings(&locations)
+        }
+    }
+
+    fn strings(locations: &[Location]) -> Vec<String> {
+        locations
+            .iter()
+            .map(|location| {
+                let path = uri::to_path(&location.uri).expect("file URI");
+                let start = location.range.start;
+                format!(
+                    "{}:{}:{}",
+                    path.display(),
+                    start.line + 1,
+                    start.character + 1
+                )
+            })
+            .collect()
+    }
+
+    const PAINT: &str = "/w/kotlin/org/p/Paint.kt";
+    const JVM_CC: &str = "/w/cpp/jvm/Paint.cc";
+    const NATIVE_CC: &str = "/w/cpp/native/Paint.cc";
+
+    #[test]
+    fn kotlin_declaration_and_call_site_resolve_to_implementations() {
+        let workspace = Workspace::new();
+        let expected = vec![
+            "/w/cpp/jvm/Paint.cc:1:36".to_string(),
+            "/w/cpp/native/Paint.cc:1:20".to_string(),
+        ];
+        let declaration = workspace.at(PAINT, "Paint_nMake", 0, 2);
+        assert_eq!(workspace.counterparts(PAINT, declaration), expected);
+        let call = workspace.at(PAINT, "Paint_nMake()", 0, 0);
+        assert_eq!(workspace.counterparts(PAINT, call), expected);
+    }
+
+    #[test]
+    fn kotlin_references_are_the_implementations() {
+        let workspace = Workspace::new();
+        let position = workspace.at(PAINT, "Paint_nOverloaded", 0, 3);
+        assert_eq!(
+            workspace.references(PAINT, position),
+            vec!["/w/cpp/jvm/Paint.cc:2:24"]
+        );
+    }
+
+    #[test]
+    fn c_functions_resolve_to_declarations() {
+        let workspace = Workspace::new();
+        for (path, needle, expected) in [
+            (JVM_CC, "Java_org_p_PaintKt_Paint_1nMake", "Paint.kt:4:22"),
+            (NATIVE_CC, "org_p_Paint__1nMake", "Paint.kt:4:22"),
+            (JVM_CC, "Paint_1nOverloaded__I", "Paint.kt:5:22"),
+            (JVM_CC, "Java_org_p_Outer_draw", "Outer.java:4:15"),
+        ] {
+            let position = workspace.at(path, needle, 0, 1);
+            let found = workspace.counterparts(path, position);
+            assert_eq!(found.len(), 1, "{needle}: {found:?}");
+            assert!(found[0].ends_with(expected), "{needle}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn c_references_are_declarations_and_callers() {
+        let workspace = Workspace::new();
+        let public = workspace.at(JVM_CC, "Java_org_p_PaintKt_Paint_1nPublic", 0, 0);
+        assert_eq!(
+            workspace.references(JVM_CC, public),
+            vec![
+                "/w/kotlin/org/p/Paint.kt:6:14",
+                "/w/kotlin/org/p/Paint.kt:9:5",
+                "/w/kotlin/org/p/Another.kt:3:17",
+                "/w/kotlin/org/p/User.kt:6:5",
+            ]
+        );
+        let private = workspace.at(JVM_CC, "Java_org_p_PaintKt_Paint_1nMake", 0, 0);
+        assert_eq!(
+            workspace.references(JVM_CC, private),
+            vec![
+                "/w/kotlin/org/p/Paint.kt:4:22",
+                "/w/kotlin/org/p/Paint.kt:11:12",
+            ]
+        );
+        let java = workspace.at(JVM_CC, "Java_org_p_Outer_draw", 0, 0);
+        assert_eq!(
+            workspace.references(JVM_CC, java),
+            vec![
+                "/w/java/org/p/Outer.java:4:15",
+                "/w/java/org/p/Outer.java:5:16"
+            ]
+        );
+    }
+
+    #[test]
+    fn unrelated_positions_and_files_resolve_to_nothing() {
+        let workspace = Workspace::new();
+        let helper = workspace.at(JVM_CC, "helper", 0, 0);
+        assert!(workspace.counterparts(JVM_CC, helper).is_empty());
+        assert!(workspace.references(JVM_CC, helper).is_empty());
+        let whitespace = workspace.at(PAINT, "\n\nfun usePaint", 0, 1);
+        assert!(workspace.counterparts(PAINT, whitespace).is_empty());
+        assert!(
+            workspace
+                .counterparts("/w/unknown/Paint.kt", Position::new(3, 22))
+                .is_empty()
+        );
+        assert!(
+            workspace
+                .counterparts("/w/notes.txt", Position::new(0, 0))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cursor_at_the_end_of_an_identifier_resolves_it() {
+        let workspace = Workspace::new();
+        let name = "Java_org_p_PaintKt_Paint_1nMake";
+        let end = workspace.at(JVM_CC, name, 0, name.len());
+        assert_eq!(
+            workspace.counterparts(JVM_CC, end),
+            vec!["/w/kotlin/org/p/Paint.kt:4:22"]
+        );
+    }
+
+    /// `@ExternalSymbolName` names an exact C symbol; JNI overload suffixes only apply to JNI
+    /// names, so these two are linked in neither direction.
+    #[test]
+    fn external_symbol_names_do_not_match_jni_overloads() {
+        let mut workspace = Workspace::new();
+        let asym = "/w/kotlin/p/Asym.kt";
+        let sym = "/w/cpp/Sym.cc";
+        workspace.set(
+            asym,
+            "package p\n@ExternalSymbolName(\"Java_p_Sym_m\")\nexternal fun m(x: Int)\n",
+        );
+        workspace.set(
+            sym,
+            "JNIEXPORT void JNICALL Java_p_Sym_m__I(JNIEnv*, jclass, jint) {}\n",
+        );
+        let declaration = workspace.at(asym, "fun m", 0, 4);
+        assert!(workspace.counterparts(asym, declaration).is_empty());
+        let implementation = workspace.at(sym, "Java_p_Sym_m__I", 0, 0);
+        assert!(workspace.counterparts(sym, implementation).is_empty());
+        assert!(workspace.references(sym, implementation).is_empty());
+
+        workspace.set(sym, "void Java_p_Sym_m(JNIEnv*, jclass, jint) {}\n");
+        let exact = workspace.at(sym, "Java_p_Sym_m", 0, 0);
+        assert_eq!(
+            workspace.counterparts(sym, exact),
+            vec!["/w/kotlin/p/Asym.kt:3:14"]
+        );
+        assert_eq!(
+            workspace.counterparts(asym, declaration),
+            vec!["/w/cpp/Sym.cc:1:6"]
+        );
+    }
+
+    #[test]
+    fn names_in_comments_strings_and_members_resolve_to_nothing() {
+        let mut workspace = Workspace::new();
+        let comment = workspace.at("/w/kotlin/org/p/User.kt", "// Paint_nPublic", 0, 4);
+        assert!(
+            workspace
+                .counterparts("/w/kotlin/org/p/User.kt", comment)
+                .is_empty()
+        );
+        let window = "/w/cpp/Window.cc";
+        workspace.set(
+            window,
+            "// Java_org_p_Outer_draw\nconst char* s = \"Java_org_p_Outer_draw\";\n\
+             void Window::Java_org_p_Outer_draw() { w.Java_org_p_Outer_draw(); }\n",
+        );
+        for occurrence in 0..4 {
+            let position = workspace.at(window, "Java_org_p_Outer_draw", occurrence, 1);
+            assert!(
+                workspace.counterparts(window, position).is_empty(),
+                "occurrence {occurrence}"
+            );
+        }
+    }
+
+    #[test]
+    fn calls_in_string_templates_resolve() {
+        let workspace = Workspace::new();
+        let user = "/w/kotlin/org/p/User.kt";
+        let call = workspace.at(user, "${Paint_nPublic", 0, 3);
+        assert_eq!(
+            workspace.counterparts(user, call),
+            vec!["/w/cpp/jvm/Paint.cc:3:24"]
+        );
+    }
+
+    #[test]
+    fn strings_that_spell_a_key_resolve_to_their_declaration() {
+        let mut workspace = Workspace::new();
+        let esn = workspace.at(PAINT, "\"org_p_Paint__1nMake", 0, 5);
+        assert_eq!(
+            workspace.counterparts(PAINT, esn),
+            vec![
+                "/w/cpp/jvm/Paint.cc:1:36".to_string(),
+                "/w/cpp/native/Paint.cc:1:20".to_string(),
+            ]
+        );
+        let lib = "/w/rust/lib.rs";
+        workspace.set(
+            lib,
+            "#[unsafe(export_name = \"org_p_Paint__1nMake\")]\npub extern \"C\" fn make() {}\n",
+        );
+        let export_name = workspace.at(lib, "org_p_Paint__1nMake", 0, 3);
+        assert_eq!(
+            workspace.counterparts(lib, export_name),
+            vec!["/w/kotlin/org/p/Paint.kt:4:22"]
+        );
+        let native = "/w/cs/Native.cs";
+        workspace.set(
+            native,
+            "class Native {\n  [DllImport(\"n\", EntryPoint = \"org_p_Paint__1nMake\")]\n  static extern long Make();\n}\n",
+        );
+        let entry_point = workspace.at(native, "org_p_Paint__1nMake", 0, 0);
+        let found = workspace.counterparts(native, entry_point);
+        assert!(
+            found.contains(&"/w/rust/lib.rs:2:19".to_string()),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn calls_in_other_files_resolve_as_their_callers_are_found() {
+        let mut workspace = Workspace::new();
+        let interop = "/w/cs/Interop.cs";
+        let user = "/w/cs/User.cs";
+        let read_c = "/w/cpp/read.c";
+        workspace.set(
+            interop,
+            "static partial class Sys {\n  [DllImport(\"n\")] internal static extern int Read(int fd);\n}\n",
+        );
+        workspace.set(read_c, "int Read(int fd) { return fd; }\n");
+        workspace.set(
+            user,
+            "class User {\n  void M() { stream.Read(b); Interop.Sys.Read(1); Read(2); }\n}\n\
+             static partial class Sys {\n  static int P() => Read(3);\n}\n",
+        );
+        let implementation = vec!["/w/cpp/read.c:1:5".to_string()];
+        for (needle, expected) in [
+            ("stream.Read", Vec::new()),
+            ("Sys.Read(1)", implementation.clone()),
+            ("Read(2)", Vec::new()),
+            ("Read(3)", implementation.clone()),
+        ] {
+            let shift = needle.find("Read").unwrap() + 1;
+            let position = workspace.at(user, needle, 0, shift);
+            assert_eq!(workspace.counterparts(user, position), expected, "{needle}");
+        }
+        let c = workspace.at(read_c, "Read", 0, 0);
+        assert_eq!(
+            workspace.references(read_c, c),
+            vec![
+                "/w/cs/Interop.cs:2:47",
+                "/w/cs/User.cs:2:42",
+                "/w/cs/User.cs:5:21",
+            ]
+        );
+    }
+
+    /// Overloads share their caller searches; each is still followed by its own callers, which
+    /// include the other overload's declaration but not its own.
+    #[test]
+    fn references_of_overloads_list_each_with_its_callers() {
+        let mut workspace = Workspace::new();
+        let over = "/w/java/org/p/Over.java";
+        let c = "/w/cpp/jvm/Over.cc";
+        workspace.set(
+            over,
+            "package org.p;\n\nclass Over {\n  native void fill(int x);\n  native void fill(long x);\n  void run() { fill(1); }\n}\n",
+        );
+        workspace.set(
+            c,
+            "JNIEXPORT void JNICALL Java_org_p_Over_fill(JNIEnv*, jobject, jint) {}\n",
+        );
+        let position = workspace.at(c, "Java_org_p_Over_fill", 0, 0);
+        assert_eq!(
+            workspace.references(c, position),
+            vec![
+                "/w/java/org/p/Over.java:4:15",
+                "/w/java/org/p/Over.java:5:15",
+                "/w/java/org/p/Over.java:6:16",
+                "/w/java/org/p/Over.java:5:15",
+                "/w/java/org/p/Over.java:4:15",
+                "/w/java/org/p/Over.java:6:16",
+            ]
+        );
+    }
+
+    #[test]
+    fn parallel_map_keeps_the_job_order() {
+        for count in [0, 1, PARALLEL_JOBS, 10 * PARALLEL_JOBS + 3] {
+            let jobs: Vec<usize> = (0..count).collect();
+            let doubled = parallel_map(&jobs, |job| job * 2);
+            assert_eq!(doubled, (0..count).map(|job| job * 2).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn in_memory_edits_change_results() {
+        let mut workspace = Workspace::new();
+        let position = workspace.at(JVM_CC, "Java_org_p_PaintKt_Paint_1nPublic", 0, 0);
+        assert_eq!(workspace.counterparts(JVM_CC, position).len(), 1);
+        workspace.set(PAINT, &PAINT_KT.replace("Paint_nPublic", "renamed"));
+        assert!(workspace.counterparts(JVM_CC, position).is_empty());
+        workspace.set(PAINT, PAINT_KT);
+        assert_eq!(workspace.counterparts(JVM_CC, position).len(), 1);
+    }
+}
