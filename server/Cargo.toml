@@ -1,6 +1,6 @@
 [package]
 name = "interop-ls"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 repository = "https://github.com/bluTF/zed-interop"
