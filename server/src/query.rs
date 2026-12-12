@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZero;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,7 +57,7 @@ pub(crate) fn references(
     };
     let ids = counterpart_ids(index, &resolution);
     // Counterparts often share a name (overloads) and so search the same files: read each file
-    // once. `plans` maps each counterpart to its (file, search) slots.
+    // once and emit each search only for the first counterpart that requested it.
     let mut files: Vec<FileSearches> = Vec::new();
     let mut file_slots: HashMap<FileId, usize> = HashMap::new();
     let plans: Vec<Vec<(usize, usize)>> = ids
@@ -65,7 +65,7 @@ pub(crate) fn references(
         .map(|id| {
             caller_searches(index, *id)
                 .into_iter()
-                .map(|search| {
+                .filter_map(|search| {
                     let file_slot = *file_slots.entry(search.file).or_insert_with(|| {
                         files.push(FileSearches {
                             file: search.file,
@@ -74,34 +74,31 @@ pub(crate) fn references(
                         files.len() - 1
                     });
                     let searches = &mut files[file_slot].searches;
-                    let search_slot = searches
-                        .iter()
-                        .position(|known| *known == search)
-                        .unwrap_or_else(|| {
-                            searches.push(search);
-                            searches.len() - 1
-                        });
-                    (file_slot, search_slot)
+                    if searches.contains(&search) {
+                        return None;
+                    }
+                    searches.push(search);
+                    Some((file_slot, searches.len() - 1))
                 })
                 .collect()
         })
         .collect();
     let found = parallel_map(&files, |file| file.run(index, sources));
     let mut locations = Vec::new();
+    let mut seen = HashSet::new();
     for (id, plan) in ids.iter().zip(&plans) {
-        locations.extend(location(index, *id));
-        let name_range = index.endpoint(*id).name_range;
+        if seen.insert((id.file, index.endpoint(*id).name_range)) {
+            locations.extend(location(index, *id));
+        }
         for &(file_slot, search_slot) in plan {
             let Some(calls) = &found[file_slot] else {
                 continue;
             };
-            let own = files[file_slot].file == id.file;
-            locations.extend(
-                calls.ranges[search_slot]
-                    .iter()
-                    .filter(|range| !(own && **range == name_range))
-                    .map(|range| Location::new(calls.uri.clone(), *range)),
-            );
+            for &range in &calls.ranges[search_slot] {
+                if seen.insert((files[file_slot].file, range)) {
+                    locations.push(Location::new(calls.uri.clone(), range));
+                }
+            }
         }
     }
     locations
@@ -218,11 +215,17 @@ fn resolve(
     }
 }
 
-/// The counterparts of every resolved endpoint, concatenated in resolution order, or of the
+/// The distinct counterparts of every resolved endpoint in resolution order, or of the
 /// resolved keys (one sorted list).
 fn counterpart_ids(index: &Index, resolution: &Resolution) -> Vec<EndpointId> {
     match resolution {
-        Resolution::Endpoints(ids) => ids.iter().flat_map(|id| index.counterparts(*id)).collect(),
+        Resolution::Endpoints(ids) => {
+            let mut seen = HashSet::new();
+            ids.iter()
+                .flat_map(|id| index.counterparts(*id))
+                .filter(|id| seen.insert(*id))
+                .collect()
+        }
         Resolution::Keys { role, keys } => index.counterparts_of_keys(*role, keys),
     }
 }
@@ -746,10 +749,8 @@ static int helper() { return 0; }
         );
     }
 
-    /// Overloads share their caller searches; each is still followed by its own callers, which
-    /// include the other overload's declaration but not its own.
     #[test]
-    fn references_of_overloads_list_each_with_its_callers() {
+    fn overloads_share_results_without_repeating_locations() {
         let mut workspace = Workspace::new();
         let over = "/w/java/org/p/Over.java";
         let c = "/w/cpp/jvm/Over.cc";
@@ -761,15 +762,18 @@ static int helper() { return 0; }
             c,
             "JNIEXPORT void JNICALL Java_org_p_Over_fill(JNIEnv*, jobject, jint) {}\n",
         );
+        assert_eq!(
+            workspace
+                .counterparts(over, workspace.at(over, "fill(1)", 0, 2))
+                .len(),
+            1
+        );
         let position = workspace.at(c, "Java_org_p_Over_fill", 0, 0);
         assert_eq!(
             workspace.references(c, position),
             vec![
                 "/w/java/org/p/Over.java:4:15",
                 "/w/java/org/p/Over.java:5:15",
-                "/w/java/org/p/Over.java:6:16",
-                "/w/java/org/p/Over.java:5:15",
-                "/w/java/org/p/Over.java:4:15",
                 "/w/java/org/p/Over.java:6:16",
             ]
         );
