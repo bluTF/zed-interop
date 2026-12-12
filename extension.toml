@@ -1,7 +1,7 @@
 id = "interop-lsp"
 name = "Interop"
 description = "Navigate between declarations and their implementations in other languages: JNI, Kotlin/Native, Rust exports and C# P/Invoke."
-version = "0.1.0"
+version = "0.1.1"
 schema_version = 1
 authors = ["bluTF"]
 repository = "https://github.com/bluTF/zed-interop"
