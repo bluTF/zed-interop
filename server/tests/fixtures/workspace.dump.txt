@@ -52,6 +52,23 @@ item	csharp/Sample/Internal/Win32.cs:25:30	import	cs_static	public	keys=cs_stati
 item	csharp/Sample/Internal/Win32.cs:29:30	import	cs_text	public	keys=cs_text,cs_textW	links=1
 item	csharp/Sample/Internal/Win32.cs:32:30	import	cs_exact	public	keys=cs_exact	links=0
 file	csharp/Sample/Mat.cs	C#
+file	go/bridge.cpp	C/C++
+item	go/bridge.cpp:3:16	export	twice	public	keys=twice	links=1
+item	go/bridge.cpp:4:5	export	callback	public	keys=callback	links=0
+file	go/bridge.go	Go
+item	go/bridge.go:7:6	export	GoDouble	public	keys=GoDouble	links=0
+item	go/bridge.go:8:11	import	twice	public	keys=twice	links=1
+item	go/bridge.go:12:11	import	shared	public	keys=shared	links=1
+file	go/helpers.go	Go
+item	go/helpers.go:5:19	export	addOne	file-local	keys=addOne	links=1
+item	go/helpers.go:6:5	export	shared	public	keys=shared	links=1
+item	go/helpers.go:13:15	import	addOne	file-local	keys=addOne	links=1
+item	go/helpers.go:17:11	import	rust_increment	public	keys=rust_increment	links=1
+item	go/helpers.go:17:28	import	plusTwo	public	keys=plusTwo	links=1
+file	go/math.h	C/C++
+item	go/math.h:1:19	export	plusTwo	header	keys=plusTwo	links=1
+file	go/math.rs	Rust
+item	go/math.rs:2:4	export	rust_increment	public	keys=rust_increment	links=1
 file	java/org/example/Outer.java	Java
 item	java/org/example/Outer.java:4:30	import	make	private	keys=Java_org_example_Outer_make	links=1
 item	java/org/example/Outer.java:7:24	import	draw_it	public	keys=Java_org_example_Outer_00024Inner_draw_1it	links=1

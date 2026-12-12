@@ -114,6 +114,7 @@ pub(crate) mod tests {
             abi,
             package,
             file_annotations,
+            has_includes: false,
         }
     }
 

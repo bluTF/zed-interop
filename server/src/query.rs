@@ -17,7 +17,7 @@ use crate::index::{Index, IndexedFile};
 use crate::lang::{self, NameScope};
 use crate::lex;
 use crate::link;
-use crate::model::{EndpointId, FileFacts, FileId, Item, LinkKey, Role, Span, Visibility};
+use crate::model::{EndpointId, FileFacts, FileId, Item, Role, Span, Visibility};
 use crate::text::LineIndex;
 use crate::uri;
 
@@ -40,6 +40,7 @@ pub(crate) fn counterparts(
     counterpart_ids(index, &resolution)
         .into_iter()
         .filter_map(|id| location(index, id))
+        .chain(implicit_locations(index, sources, &resolution))
         .collect()
 }
 
@@ -101,6 +102,51 @@ pub(crate) fn references(
             }
         }
     }
+    locations.extend(implicit_locations(index, sources, &resolution));
+    locations
+}
+
+fn implicit_locations(
+    index: &Index,
+    sources: &dyn Sources,
+    resolution: &Resolution,
+) -> Vec<Location> {
+    let Resolution::Endpoints(ids) = resolution else {
+        return Vec::new();
+    };
+    let mut locations = Vec::new();
+    for &id in ids {
+        let endpoint = index.endpoint(id);
+        if endpoint.role != Role::Export || endpoint.visibility == Visibility::FileLocal {
+            continue;
+        }
+        let Some(target) = index.file(id.file) else {
+            continue;
+        };
+        let Some(imports) = lang::implicit_imports(target.language) else {
+            continue;
+        };
+        let jobs: Vec<_> = index
+            .files()
+            .map(|(_, file)| file)
+            .filter(|file| lang::language(file.language).name == imports.language)
+            .collect();
+        let found = parallel_map(&jobs, |file| {
+            let source = sources.read(&file.path)?;
+            if !lex::contains_word(&source, &endpoint.name) {
+                return None;
+            }
+            let uri = uri::from_path(&file.path)?;
+            let lines = LineIndex::new(&source);
+            Some(
+                (imports.find)(&source, &endpoint.name)
+                    .into_iter()
+                    .map(|span| Location::new(uri.clone(), lines.range(span.start, span.end)))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        locations.extend(found.into_iter().flatten().flatten());
+    }
     locations
 }
 
@@ -108,8 +154,8 @@ pub(crate) fn references(
 enum Resolution {
     /// Indexed endpoints, in resolution order.
     Endpoints(Vec<EndpointId>),
-    /// Link keys of a symbol named under the cursor, held by a synthetic item of `role`.
-    Keys { role: Role, keys: Vec<LinkKey> },
+    /// Matches for an unindexed use of a global symbol.
+    Targets(Vec<EndpointId>),
 }
 
 fn resolve(
@@ -215,9 +261,26 @@ fn resolve(
                 abi: language.abi,
                 package: None,
                 file_annotations: &[],
+                has_includes: false,
             };
             let keys = link::derive_keys(&facts, &item);
-            Some(Resolution::Keys { role, keys })
+            let mut ids = index.counterparts_of_keys(role, &keys);
+            // A global name can also be a call to a foreign export. Check the
+            // same syntax used by the reverse search, only for matching exports.
+            if role == Role::Export {
+                for id in index.counterparts_of_keys(Role::Import, &keys) {
+                    let file = index.file(id.file)?;
+                    if let Some(imports) = lang::implicit_imports(file.language)
+                        && imports.language == language.name
+                        && (imports.find)(&source, name)
+                            .iter()
+                            .any(|span| span.start <= offset && offset <= span.end)
+                    {
+                        ids.push(id);
+                    }
+                }
+            }
+            Some(Resolution::Targets(ids))
         }
     }
 }
@@ -233,7 +296,7 @@ fn counterpart_ids(index: &Index, resolution: &Resolution) -> Vec<EndpointId> {
                 .filter(|id| seen.insert(*id))
                 .collect()
         }
-        Resolution::Keys { role, keys } => index.counterparts_of_keys(*role, keys),
+        Resolution::Targets(ids) => ids.clone(),
     }
 }
 

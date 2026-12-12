@@ -2,6 +2,7 @@
 
 mod c_family;
 mod csharp;
+mod go;
 mod java;
 mod jvm;
 mod kotlin;
@@ -60,6 +61,20 @@ pub(crate) enum NameScope {
     Symbol { role: Role },
 }
 
+/// Some foreign uses have no declaration to index. Search for them only when
+/// navigating an export, and allow the same uses to resolve back to it.
+pub(crate) struct ImplicitImports {
+    pub(crate) language: &'static str,
+    pub(crate) find: fn(&str, &str) -> Vec<Span>,
+}
+
+pub(crate) fn implicit_imports(target: LanguageId) -> Option<ImplicitImports> {
+    (language(target).name == go::LANGUAGE.name).then_some(ImplicitImports {
+        language: c_family::LANGUAGE.name,
+        find: c_family::uses,
+    })
+}
+
 /// Registry order determines the order of the `check` "Indexed …" line.
 pub(crate) static LANGUAGES: &[Language] = &[
     c_family::LANGUAGE,
@@ -67,6 +82,7 @@ pub(crate) static LANGUAGES: &[Language] = &[
     kotlin::LANGUAGE,
     rust::LANGUAGE,
     csharp::LANGUAGE,
+    go::LANGUAGE,
 ];
 
 pub(crate) fn language(id: LanguageId) -> &'static Language {
@@ -170,6 +186,7 @@ mod tests {
             ("a.kt", "Kotlin"),
             ("a.rs", "Rust"),
             ("a.cs", "C#"),
+            ("a.go", "Go"),
         ] {
             let id = for_path(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
             assert_eq!(language(id).name, name, "{path}");

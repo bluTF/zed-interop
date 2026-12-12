@@ -89,23 +89,32 @@ enum Block {
 /// - in a named namespace without `extern "C"`;
 /// - a macro invocation followed by a block (`TEST(a, b) {`, no return type).
 ///
+/// Headers also retain static inline helpers for callers that include them.
 /// Both `#if`/`#else` branches are seen. Local macros can supply pasted function names.
-pub(super) fn scan(_path: &Path, source: &str) -> ScannedFile {
+pub(super) fn scan(path: &Path, source: &str) -> ScannedFile {
+    let header = matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("h" | "hpp" | "hh" | "hxx" | "h++" | "inl" | "ipp" | "cuh")
+    );
     let items = definitions(source)
         .into_iter()
-        .filter(|definition| definition.exported)
-        .map(|definition| {
+        .filter_map(|definition| {
+            let visibility = definition.visibility?;
+            if visibility == Visibility::Header && !header {
+                return None;
+            }
             let name = &source[definition.name_span.clone()];
-            Item {
+            Some(Item {
                 role: Role::Export,
                 name: name.to_string(),
-                symbol: Some(definition.pasted.unwrap_or_else(|| name.to_string())),
+                symbol: (visibility == Visibility::Public)
+                    .then(|| definition.pasted.unwrap_or_else(|| name.to_string())),
                 name_span: definition.name_span,
-                visibility: Visibility::Public,
+                visibility,
                 annotations: Vec::new(),
                 containers: Vec::new(),
                 string_spans: Vec::new(),
-            }
+            })
         })
         .collect();
     ScannedFile {
@@ -119,8 +128,8 @@ pub(super) struct Definition {
     pub(super) name_span: Span,
     /// Generated symbol, with the contributing macro argument as its source location.
     pub(super) pasted: Option<String>,
-    /// Whether its name is a C linker symbol.
-    pub(super) exported: bool,
+    /// Global, header-only, or absent for a non-linkable definition.
+    pub(super) visibility: Option<Visibility>,
 }
 
 /// The function definitions of a C/C++ file, in source order.
@@ -173,7 +182,7 @@ pub(super) fn walk(tokens: &Tokens<'_>, mut macros: Option<&mut Macros<'_>>) -> 
                 definitions.push(Definition {
                     name_span: tokens.span(first).start..tokens.span(i).end,
                     pasted: None,
-                    exported: exports_symbol(tokens, first, &blocks),
+                    visibility: linkage(tokens, first, &blocks),
                 });
                 // Skip the body (also of a macro invocation: it holds statements or the members
                 // of a class the macro declares); if it is unterminated, keep scanning inside it.
@@ -255,12 +264,12 @@ fn skip_initializers(tokens: &Tokens<'_>, mut j: usize) -> usize {
     j
 }
 
-/// Whether the definition of the function named at token `i` defines the C symbol of its name,
+/// Visibility of a function defined at token `i`, including header-only helpers,
 /// given the enclosing blocks. It does not if it is a macro invocation followed by a block (its
 /// name starts the declaration: `TEST(a, b) {`), a member function, a function in a named
 /// namespace without C linkage, a `static` function, a function in an anonymous namespace or a
 /// template.
-fn exports_symbol(tokens: &Tokens<'_>, i: usize, blocks: &[(Block, usize)]) -> bool {
+fn linkage(tokens: &Tokens<'_>, i: usize, blocks: &[(Block, usize)]) -> Option<Visibility> {
     let mut start = i;
     if i > 0 && tokens.is_punct(i - 1, "::") {
         let qualifier = i.checked_sub(2);
@@ -268,17 +277,15 @@ fn exports_symbol(tokens: &Tokens<'_>, i: usize, blocks: &[(Block, usize)]) -> b
             .is_some_and(|q| tokens.kind(q) == Some(TokenKind::Ident) || tokens.is_punct(q, ">"))
         {
             // `Class::f`, `ns::f`, `Class<T>::f`, and `Class::~Class` below.
-            return false;
+            return None;
         }
         // `::f`: the global namespace.
         start = i - 1;
     }
     if i > 0 && tokens.is_punct(i - 1, "~") {
-        return false;
+        return None;
     }
-    let Some(previous) = start.checked_sub(1) else {
-        return false;
-    };
+    let previous = start.checked_sub(1)?;
     // A definition has a return type before its name; a name that starts the declaration is
     // a macro invocation.
     let has_specifiers = match tokens.kind(previous) {
@@ -290,18 +297,18 @@ fn exports_symbol(tokens: &Tokens<'_>, i: usize, blocks: &[(Block, usize)]) -> b
         _ => false,
     };
     if !has_specifiers {
-        return false;
+        return None;
     }
 
     let specifiers = Specifiers::before(tokens, previous);
-    if specifiers.is_static || specifiers.is_template {
-        return false;
+    if specifiers.is_template || (specifiers.is_static && !specifiers.is_inline) {
+        return None;
     }
     if blocks
         .iter()
         .any(|(block, _)| matches!(block, Block::AnonymousNamespace | Block::Class))
     {
-        return false;
+        return None;
     }
     let linkage = specifiers.linkage.or_else(|| {
         blocks.iter().rev().find_map(|(block, _)| match block {
@@ -309,16 +316,19 @@ fn exports_symbol(tokens: &Tokens<'_>, i: usize, blocks: &[(Block, usize)]) -> b
             _ => None,
         })
     });
-    match linkage {
-        Some(c) => c,
-        None => !blocks.iter().any(|(block, _)| *block == Block::Namespace),
-    }
+    let c = linkage.unwrap_or_else(|| !blocks.iter().any(|(block, _)| *block == Block::Namespace));
+    c.then_some(if specifiers.is_static {
+        Visibility::Header
+    } else {
+        Visibility::Public
+    })
 }
 
 /// The linkage-relevant words among a declaration's specifiers.
 #[derive(Default)]
 struct Specifiers {
     is_static: bool,
+    is_inline: bool,
     is_template: bool,
     /// `extern "C"` (`Some(true)`) or `extern "C++"` (`Some(false)`) on the declaration.
     linkage: Option<bool>,
@@ -339,6 +349,7 @@ impl Specifiers {
                 },
                 Some(TokenKind::Ident) => match tokens.text(k) {
                     "static" => specifiers.is_static = true,
+                    "inline" | "__inline" | "__inline__" => specifiers.is_inline = true,
                     "template" => specifiers.is_template = true,
                     "extern" => match tokens.text(k + 1) {
                         "\"C\"" => specifiers.linkage = Some(true),

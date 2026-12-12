@@ -11,7 +11,9 @@ use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, Wal
 
 use crate::lang::{self, NameScope};
 use crate::link;
-use crate::model::{Endpoint, EndpointId, FileFacts, FileId, KeySpace, LanguageId, LinkKey, Role};
+use crate::model::{
+    Endpoint, EndpointId, FileFacts, FileId, KeySpace, LanguageId, LinkKey, Role, Visibility,
+};
 use crate::text::LineIndex;
 
 #[derive(Debug)]
@@ -21,6 +23,7 @@ pub(crate) struct IndexedFile {
     /// `Some` (possibly empty) for languages resolved by package, `None` otherwise.
     pub(crate) package: Option<String>,
     pub(crate) endpoints: Vec<Endpoint>,
+    includes: Vec<PathBuf>,
     pub(crate) partial_types: Vec<(String, lsp_types::Range)>,
 }
 
@@ -222,7 +225,70 @@ impl Index {
     /// Endpoints of the opposite role sharing at least one key, sorted by (path, index), deduped.
     pub(crate) fn counterparts(&self, id: EndpointId) -> Vec<EndpointId> {
         let endpoint = self.endpoint(id);
-        self.counterparts_of_keys(endpoint.role, &endpoint.keys)
+        let mut found = self.counterparts_of_keys(endpoint.role, &endpoint.keys);
+        if endpoint.visibility == Visibility::FileLocal {
+            found.retain(|other| other.file == id.file);
+        }
+        // Resolve includes against the live index so edits and removals take
+        // effect without rescanning callers. A header helper shadows a global.
+        found.retain(|&other| {
+            let (import, export) = if endpoint.role == Role::Import {
+                (id, other)
+            } else {
+                (other, id)
+            };
+            let Some(headers) = self.header_targets(import) else {
+                return true;
+            };
+            if headers.is_empty() {
+                self.endpoint(export).visibility != Visibility::Header
+            } else {
+                headers.contains(&export.file)
+            }
+        });
+        found
+    }
+
+    fn header_targets(&self, import: EndpointId) -> Option<Vec<FileId>> {
+        let endpoint = self.endpoint(import);
+        let key = endpoint
+            .keys
+            .iter()
+            .find(|key| key.space == KeySpace::HeaderC)?;
+        let candidates = &self.keys.bucket(key.space, &key.name)?.exports;
+        if candidates.is_empty() {
+            return None;
+        }
+        let caller = self.file(import.file)?;
+        let mut targets = Vec::new();
+        for include in &caller.includes {
+            // Prefer a file beside the caller. For compiler include directories,
+            // accept a unique path suffix among definitions of this symbol.
+            let mut relative = caller.path.parent()?.to_path_buf();
+            for component in include.components() {
+                if component == std::path::Component::ParentDir {
+                    relative.pop();
+                } else {
+                    relative.push(component);
+                }
+            }
+            if let Some(local) = self.file_id(&relative) {
+                if candidates.iter().any(|id| id.file == local) {
+                    targets.push(local);
+                }
+                continue;
+            }
+            let mut matching = candidates
+                .iter()
+                .map(|id| id.file)
+                .filter(|&file| self.paths[file.0 as usize].ends_with(include));
+            if let Some(first) = matching.next()
+                && matching.all(|other| other == first)
+            {
+                targets.push(first);
+            }
+        }
+        Some(targets)
     }
 
     /// Endpoints of the role opposite to `role` holding one of `keys`, sorted by (path, index),
@@ -274,6 +340,7 @@ fn index_file(path: &Path, source: &str) -> Option<IndexedFile> {
         abi: language.abi,
         package: package.as_deref(),
         file_annotations: &scanned.file_annotations,
+        has_includes: !scanned.includes.is_empty(),
     };
     // Most files have no items and need no line index.
     let lines = LazyCell::new(|| LineIndex::new(source));
@@ -309,6 +376,7 @@ fn index_file(path: &Path, source: &str) -> Option<IndexedFile> {
     Some(IndexedFile {
         path: path.to_path_buf(),
         language: language_id,
+        includes: scanned.includes,
         package,
         endpoints,
         partial_types: scanned
@@ -517,6 +585,68 @@ mod tests {
         };
         assert!(scanned.files().count() > 10);
         assert_eq!(describe(&scanned), describe(&serial));
+    }
+
+    #[test]
+    fn direct_includes_scope_header_helpers_and_follow_edits() {
+        let mut index = Index::default();
+        let header = "static inline int pick(void) { return 1; }";
+        let caller = "// #include \"api.h\"\nimport \"C\"\nfunc f() { C.pick() }";
+        index.update(Path::new("/src/x.go"), caller);
+        index.update(
+            Path::new("/src/y.go"),
+            "import \"C\"\nfunc g() { C.pick() }",
+        );
+        index.update(Path::new("/global.c"), "int pick(void) { return 2; }");
+        index.update(Path::new("/lib/api.h"), header);
+        let x = endpoint(&index, "/src/x.go", "pick");
+        let y = endpoint(&index, "/src/y.go", "pick");
+        let global = endpoint(&index, "/global.c", "pick");
+        let helper = endpoint(&index, "/lib/api.h", "pick");
+        assert_eq!(index.counterparts(x), [helper]);
+        assert_eq!(index.counterparts(helper), [x]);
+        assert_eq!(index.counterparts(global), [y]);
+        index.update(Path::new("/other/api.h"), header);
+        assert_eq!(index.counterparts(x), [global]);
+        index.update(Path::new("/src/api.h"), header);
+        assert_eq!(
+            index.counterparts(x),
+            [endpoint(&index, "/src/api.h", "pick")]
+        );
+        index.remove(Path::new("/src/api.h"));
+        index.remove(Path::new("/other/api.h"));
+        assert_eq!(index.counterparts(x), [helper]);
+        index.update(
+            Path::new("/src/x.go"),
+            &caller.replace("api.h", "../lib/api.h"),
+        );
+        assert_eq!(index.counterparts(x), [helper]);
+        index.update(Path::new("/src/x.go"), &caller.replace("api.h", "other.h"));
+        assert!(index.counterparts(helper).is_empty());
+    }
+
+    #[test]
+    fn preamble_helpers_are_scoped_to_their_file() {
+        let mut index = Index::default();
+        let source = "// static int wrap() { return 1; }\nimport \"C\"\nfunc f() { C.wrap() }";
+        for path in ["/a.go", "/b.go"] {
+            index.update(Path::new(path), source);
+        }
+        index.update(Path::new("/global.c"), "int wrap() { return 2; }");
+        let helper = endpoint(&index, "/a.go", "wrap");
+        let call = EndpointId {
+            file: helper.file,
+            index: 1,
+        };
+        assert_eq!(index.counterparts(helper), [call]);
+        assert_eq!(index.counterparts(call), [helper]);
+        let global = endpoint(&index, "/global.c", "wrap");
+        assert!(index.counterparts(global).is_empty());
+        index.update(Path::new("/a.go"), "import \"C\"\nfunc f() { C.wrap() }");
+        assert_eq!(
+            index.counterparts(global),
+            [endpoint(&index, "/a.go", "wrap")]
+        );
     }
 
     #[test]

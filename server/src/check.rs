@@ -173,6 +173,8 @@ pub(crate) fn dump(root: &Path, out: &mut dyn Write) -> io::Result<()> {
                 match endpoint.visibility {
                     Visibility::Public => "public",
                     Visibility::Private => "private",
+                    Visibility::FileLocal => "file-local",
+                    Visibility::Header => "header",
                 },
                 keys.join(","),
                 index.counterparts(id).len(),

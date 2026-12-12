@@ -33,6 +33,10 @@ impl Role {
 pub(crate) enum Visibility {
     Public,
     Private,
+    /// A C helper and its uses confined to one translation unit.
+    FileLocal,
+    /// A static inline definition available through an explicit include.
+    Header,
 }
 
 /// What a language's declarations compile to; linkers dispatch on this, never on a language.
@@ -101,6 +105,8 @@ pub(crate) struct ScannedFile {
     pub(crate) package: Option<String>,
     /// Qualified names and body spans of partial types that share private members across files.
     pub(crate) partial_types: Vec<(String, Span)>,
+    /// Direct C includes in a cgo preamble.
+    pub(crate) includes: Vec<std::path::PathBuf>,
     /// File-level annotations.
     pub(crate) file_annotations: Vec<Annotation>,
     /// Items in source order (by `name_span.start`).
@@ -113,6 +119,7 @@ pub(crate) struct FileFacts<'a> {
     pub(crate) abi: Abi,
     pub(crate) package: Option<&'a str>,
     pub(crate) file_annotations: &'a [Annotation],
+    pub(crate) has_includes: bool,
 }
 
 /// A namespace in which link keys are compared.
@@ -120,6 +127,10 @@ pub(crate) struct FileFacts<'a> {
 pub(crate) enum KeySpace {
     /// Source-level C identifier with C linkage (not the object-file symbol).
     CSymbol,
+    /// A C name scoped to the endpoint’s source file.
+    LocalC,
+    /// C header helpers, scoped by the importing file’s include paths.
+    HeaderC,
     /// JNI short name (`Java_<class>_<method>`) as looked up by the JVM; exports also provide the
     /// short prefix of an overloaded long name (`…__<signature>`).
     JniName,

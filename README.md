@@ -5,7 +5,8 @@ in other languages, in both directions.
 
 Interop connects Java and Kotlin JNI methods, Kotlin/Native and Kotlin/Wasm
 `@ExternalSymbolName` declarations, and C# P/Invoke methods to implementations in C/C++,
-Rust, or C#. It matches symbols in source files without building your project.
+Rust, Go, or C#. It also links Go and C/C++ through cgo. It matches symbols in source files
+without building your project.
 
 ## Install
 
@@ -35,7 +36,10 @@ Zed merges these results with those from your other language servers.
 | --- | --- |
 | Java `native` method, Kotlin `external fun`, or a call to either | Matching JNI or `@ExternalSymbolName` implementations |
 | C# P/Invoke declaration or call | Implementations of the entry point |
-| C/C++ or Rust function, or C# `[UnmanagedCallersOnly]` export | Java, Kotlin, or C# declarations that use the exported symbol |
+| Go `C.name(...)` call | C/C++ definition, preamble helper, or matching export such as a Rust function |
+| C/C++ call or prototype of a Go export | Go function marked `//export Name` |
+| Go `//export` directive or exported function | C/C++ calls and prototypes, plus linked declarations |
+| C/C++ or Rust function, or C# `[UnmanagedCallersOnly]` export | Java, Kotlin, or C# declarations and Go cgo calls that use the exported symbol |
 | C/C++ macro argument used to form function names | Declarations for all the functions generated from that argument |
 
 You can also navigate from a symbol string in `@ExternalSymbolName`, `EntryPoint`, or
@@ -56,6 +60,16 @@ it until you close it.
   and functions in a namespace unless they have C linkage. If a macro defines
   `vector_##T##_new`, navigation to `vector_int_new` lands on `int` in a call such as
   `DEFINE_VECTOR(int)` in the same file.
+- **Go** requires `import "C"` in the same file. Each direct `C.name(...)` call is a
+  separate import. A matching `//export Name` in the function’s doc comment exports
+  its C symbol. Function definitions in the comment immediately above `import "C"`
+  are navigation targets too. A `static` wrapper only matches calls in that Go file.
+  Other definitions can be reached from another file through the same C symbol.
+  For `static inline` helpers, Interop checks headers included directly in the
+  preamble. It prefers a header beside the Go file, then tries a unique path
+  suffix among matching definitions in the workspace.
+  C/C++ calls and prototypes for Go exports are found on demand, so they
+  do not contribute to link counts in `dump`.
 - **Rust** recognizes `#[no_mangle]` and `#[export_name = "symbol"]`, including their
   `#[unsafe(...)]` forms. It also recognizes functions marked `#[ffi_export]` or
   `#[safer_ffi::ffi_export]`. Navigating from a renamed function uses its exported symbol.
@@ -70,13 +84,18 @@ it until you close it.
 - Interop does not resolve `RegisterNatives`, the Foreign Function & Memory API,
   `NativeLibrary.GetExport`, function pointers, or constants from other files.
 - Macro support is limited to direct C/C++ invocations that paste one identifier between
-  a fixed prefix and suffix. Interop does not expand includes, nested macros, or Rust
-  procedural macros.
+  a fixed prefix and suffix. Interop does not follow transitive includes, evaluate
+  build flags, or expand Rust macros that generate functions.
 - Caller searches use names. Java and Kotlin searches stay within the package. C# searches
   cover the declaring file, other parts of the same partial type, and qualified calls such as
   `NativeMethods.f(...)`. Private methods stay within their declaring file or partial type.
-- C/C++ is only on the implementation side. A C call to a function exported from C# or Rust
-  does not navigate to that export.
+- Go skips cgo helpers such as `C.CString` and common conversions such as `C.int`
+  and `C.bool` because they have no C function definition. It also recognizes simple
+  preamble typedefs, including function pointers, and types used in Go variable
+  and parameter declarations. Conversions
+  involving other types, including types defined only in included headers, can look
+  like calls, as can a selector on a local variable named `C`.
+- C/C++ calls to C# or Rust exports do not navigate to those exports.
 - For [cross-language call hierarchy](docs/development.md#call-hierarchy), use
   **Find All References** on the implementation to reach a caller, then **Show Incoming Calls**
   there.

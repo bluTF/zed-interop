@@ -7,7 +7,7 @@ mod scan;
 
 use super::{Language, NameAt, NameScope};
 use crate::lex::TokenKind;
-use crate::model::{Abi, Role};
+use crate::model::{Abi, Role, Visibility};
 use crate::text;
 
 pub(crate) const LANGUAGE: Language = Language {
@@ -38,13 +38,6 @@ fn name_at(source: &str, offset: usize) -> Option<NameAt> {
     let i = tokens.at(offset).or_else(directive_before)?;
     let name = match tokens.kind(i)? {
         TokenKind::Ident => {
-            let before = i.checked_sub(1);
-            let member =
-                before.is_some_and(|b| tokens.is_punct(b, ".") || tokens.is_punct(b, "->"));
-            let qualified = before.is_some_and(|b| tokens.is_punct(b, "::"))
-                && i.checked_sub(2).is_some_and(|q| {
-                    tokens.kind(q) == Some(TokenKind::Ident) || tokens.is_punct(q, ">")
-                });
             // A definition's name is a symbol only if the definition exports one (it is not a
             // member function, `static`, in a named namespace without `extern "C"`, ...).
             let span = tokens.span(i);
@@ -54,9 +47,9 @@ fn name_at(source: &str, offset: usize) -> Option<NameAt> {
                 }
                 let definitions = scan::definitions(source);
                 let found = definitions.iter().find(|found| found.name_span == span);
-                found.map(|found| found.exported)
+                found.map(|found| found.visibility == Some(Visibility::Public))
             };
-            if member || qualified || defined() == Some(false) {
+            if qualified(&tokens, i) || defined() == Some(false) {
                 return None;
             }
             tokens.text(i)
@@ -72,9 +65,102 @@ fn name_at(source: &str, offset: usize) -> Option<NameAt> {
     })
 }
 
+/// Only literal includes and simple aliases or function-pointer declarators.
+pub(super) fn preamble_declarations(
+    source: &str,
+) -> (Vec<crate::model::Span>, Vec<std::path::PathBuf>) {
+    let t = lex::lex(source);
+    let mut names = Vec::new();
+    let mut includes = Vec::new();
+    for i in 0..t.len() {
+        if t.kind(i) == Some(TokenKind::Directive)
+            && let Some(rest) = t
+                .text(i)
+                .strip_prefix('#')
+                .and_then(|s| s.trim_start().strip_prefix("include"))
+        {
+            let rest = rest.trim_start();
+            let path = rest
+                .strip_prefix('"')
+                .and_then(|s| s.split_once('"'))
+                .or_else(|| rest.strip_prefix('<').and_then(|s| s.split_once('>')));
+            if let Some((path, _)) = path
+                && !path.is_empty()
+            {
+                includes.push(path.into());
+            }
+        }
+        if !t.is_ident(i, "typedef") {
+            continue;
+        }
+        let mut j = i + 1;
+        while t.ident(j).is_some() || t.is_punct(j, "*") {
+            j += 1;
+        }
+        if j >= i + 3 && t.is_punct(j, ";") && t.ident(j - 1).is_some() {
+            names.push(t.span(j - 1));
+        } else if t.is_open(j, b'(')
+            && t.is_punct(j + 1, "*")
+            && t.ident(j + 2).is_some()
+            && t.is_close(j + 3, b')')
+            && t.is_open(j + 4, b'(')
+        {
+            names.push(t.span(j + 2));
+        }
+    }
+    (names, includes)
+}
+
+/// Preambles are C translation units in which even static helpers are callable.
+pub(super) fn preamble_definitions(
+    source: &str,
+) -> impl Iterator<Item = (crate::model::Span, bool)> {
+    scan::definitions(source)
+        .into_iter()
+        .filter(|definition| definition.pasted.is_none())
+        .map(|definition| {
+            (
+                definition.name_span,
+                definition.visibility == Some(Visibility::Public),
+            )
+        })
+}
+
+/// Calls and prototypes of a foreign function. Ignore definitions and member
+/// names just as we do for cursor lookup.
+pub(super) fn uses(source: &str, name: &str) -> Vec<crate::model::Span> {
+    let tokens = lex::lex(source);
+    let definitions = scan::definitions(source);
+    (0..tokens.len())
+        .filter(|&i| {
+            tokens.is_ident(i, name) && tokens.is_open(i + 1, b'(') && !qualified(&tokens, i)
+        })
+        .map(|i| tokens.span(i))
+        .filter(|span| !definitions.iter().any(|d| d.name_span == *span))
+        .collect()
+}
+
+fn qualified(tokens: &crate::lex::Tokens<'_>, i: usize) -> bool {
+    let before = i.wrapping_sub(1);
+    tokens.is_punct(before, ".")
+        || tokens.is_punct(before, "->")
+        || (tokens.is_punct(before, "::")
+            && i.checked_sub(2).is_some_and(|q| {
+                tokens.kind(q) == Some(TokenKind::Ident) || tokens.is_punct(q, ">")
+            }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_uses_include_prototypes_and_calls_but_not_members_or_definitions() {
+        let source =
+            "void GoFn(); void f() { GoFn(); x.GoFn(); a->GoFn(); ns::GoFn(); } void GoFn() {}";
+        let found = uses(source, "GoFn");
+        assert_eq!(found, [5..9, 24..28]);
+    }
 
     /// The name at the `|` in `marked`.
     fn name(marked: &str) -> Option<String> {

@@ -349,6 +349,32 @@ fn answers_navigation_requests_like_an_editor_expects() {
         ["kotlin/p/Utf.kt:3:24"],
         "UTF-16 columns"
     );
+    for (path, needle, shift, expected) in [
+        ("go/helpers.go", "C.rust_increment", 3, "go/math.rs:2:4"),
+        ("go/math.rs", "rust_increment", 1, "go/helpers.go:17:11"),
+        ("go/helpers.go", "C.plusTwo", 3, "go/math.h:1:19"),
+        ("go/math.h", "plusTwo", 1, "go/helpers.go:17:28"),
+        ("go/helpers.go", "C.addOne", 3, "go/helpers.go:5:19"),
+        ("go/helpers.go", "int addOne", 5, "go/helpers.go:13:15"),
+        ("go/bridge.go", "C.shared", 3, "go/helpers.go:6:5"),
+        ("go/helpers.go", "int shared", 5, "go/bridge.go:12:11"),
+        ("go/bridge.go", "C.twice", 3, "go/bridge.cpp:3:16"),
+        ("go/bridge.cpp", "twice", 1, "go/bridge.go:8:11"),
+        ("go/bridge.cpp", "GoDouble", 1, "go/bridge.go:7:6"),
+        ("go/bridge.go", "func GoDouble", 6, "go/bridge.cpp:4:30"),
+        (
+            "go/bridge.go",
+            "//export GoDouble",
+            10,
+            "go/bridge.cpp:4:30",
+        ),
+    ] {
+        assert_eq!(
+            session.locations("textDocument/definition", at(path, needle, 0, shift)),
+            [expected],
+            "{path} at {needle}"
+        );
+    }
     let native_methods = "csharp/Sample/Internal/NativeMethods.cs";
     assert_eq!(
         session.locations(

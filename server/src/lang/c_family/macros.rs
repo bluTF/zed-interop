@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use super::lex;
 use super::scan::{self, Definition};
 use crate::lex::{NEWLINE_BEFORE, SPACE_BEFORE, TokenKind, Tokens};
+use crate::model::Visibility;
 
 #[derive(Default)]
 pub(super) struct Macros<'s> {
@@ -93,7 +94,7 @@ impl<'s> Macros<'s> {
                         tokens.text(arg),
                         name.suffix
                     )),
-                    exported: true,
+                    visibility: Some(Visibility::Public),
                 });
             }
         }
@@ -134,7 +135,7 @@ impl<'s> Macros<'s> {
         }
         let mut names: Vec<_> = scan::walk(&body, None)
             .into_iter()
-            .filter(|definition| definition.exported)
+            .filter(|definition| definition.visibility == Some(Visibility::Public))
             .filter_map(|definition| PastedName::parse(&source[definition.name_span], &params))
             .collect();
         if !names.is_empty() {
