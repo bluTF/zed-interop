@@ -2,6 +2,7 @@
 //! languages link to.
 
 mod lex;
+mod macros;
 mod scan;
 
 use super::{Language, NameAt, NameScope};

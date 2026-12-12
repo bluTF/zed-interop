@@ -5,6 +5,8 @@ item	cpp/csharp/native.c:4:5	export	cs_add	public	keys=cs_add	links=2
 item	cpp/csharp/native.c:8:6	export	cs_renamed	public	keys=cs_renamed	links=1
 item	cpp/csharp/native.c:16:5	export	cs_textW	public	keys=cs_textW	links=1
 item	cpp/csharp/native.c:20:5	export	cs_exactW	public	keys=cs_exactW	links=0
+item	cpp/csharp/native.c:27:6	export	count	public	keys=cs_count_get	links=1
+item	cpp/csharp/native.c:27:6	export	count	public	keys=cs_count_set	links=1
 file	cpp/csharp/window.cpp	C/C++
 item	cpp/csharp/window.cpp:17:16	export	cs_in_namespace	public	keys=cs_in_namespace	links=1
 file	cpp/include/api.h	C/C++
@@ -38,6 +40,8 @@ item	csharp/Sample/Internal/NativeMethods.cs:23:31	import	RustSym	public	keys=ru
 item	csharp/Sample/Internal/NativeMethods.cs:27:24	import	cs_missing	private	keys=cs_missing,cs_missingA	links=0
 item	csharp/Sample/Internal/NativeMethods.cs:31:31	import	Computed	public	keys=	links=0
 item	csharp/Sample/Internal/NativeMethods.cs:41:30	import	AddByConstant	public	keys=cs_add,cs_addA	links=1
+item	csharp/Sample/Internal/NativeMethods.cs:44:31	import	cs_count_get	public	keys=cs_count_get	links=1
+item	csharp/Sample/Internal/NativeMethods.cs:47:32	import	cs_count_set	public	keys=cs_count_set	links=1
 file	csharp/Sample/Internal/Win32.cs	C#
 item	csharp/Sample/Internal/Win32.cs:10:31	import	GetWindowRect	public	keys=GetWindowRect	links=0
 item	csharp/Sample/Internal/Win32.cs:13:33	import	SetFocus	public	keys=SetFocus	links=0

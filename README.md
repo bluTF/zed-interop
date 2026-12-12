@@ -48,7 +48,9 @@ up to date as you edit. Matching is textual, so no build is needed.
   and `@JvmName`.
 - **Kotlin/Native and Kotlin/Wasm**: `@ExternalSymbolName("symbol")` names the C function exactly.
 - **C/C++**: only functions with C linkage count: not members, `static`, templates, or in a
-  namespace unless `extern "C"`.
+  namespace unless `extern "C"`. For a macro that defines functions named like
+  `vector_##T##_new`, navigation goes to the argument in a direct invocation in the same file.
+  From that argument you can jump back to all declarations it implements.
 - **Rust**: functions with `#[no_mangle]` or `#[export_name = "symbol"]`.
 - **C#**: `[DllImport]`/`[LibraryImport]` bind to their `EntryPoint` (a literal, `nameof` or a
   constant of the same file) or the method name; `[DllImport]` also tries the Windows `A`/`W`
@@ -60,7 +62,8 @@ Placing the cursor on a symbol string (`@ExternalSymbolName("...")`, `EntryPoint
 ### Limitations
 
 - Not resolved: `RegisterNatives`, the Foreign Function & Memory API, `NativeLibrary.GetExport`,
-  function pointers, and names produced by macros or constants of other files.
+  function pointers, and constants from other files. Macro support is limited to pasting one
+  identifier between a fixed prefix and suffix in C/C++. Includes and nested macros aren't expanded.
 - Callers are searched by name: Java/Kotlin in the same package, C# in the declaring file, other parts
   of a partial type, and calls qualified with the declaring type (`NativeMethods.f(...)`).
 - C/C++ is only the implementing side: a C call to a function exported from C# or Rust does not

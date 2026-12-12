@@ -2,10 +2,10 @@ Indexed 7 C/C++, 3 Java, 12 Kotlin, 1 Rust and 5 C# files in <time>.
 
 JVM native declarations with an implementation: 17/21 (81.0%)
   @ExternalSymbolName targets found: 4/7 (57.1%)
-P/Invoke entry points found: 6/13 (46.2%)
+P/Invoke entry points found: 8/15 (53.3%)
 JNI functions (Java_*) with a declaration: 14/16 (87.5%)
 Implementations linked via @ExternalSymbolName: 4
-Implementations linked via P/Invoke: 5
+Implementations linked via P/Invoke: 7
 
 JVM native declarations without implementation (4, first 4):
   kotlin/p/Asym.kt:5  m

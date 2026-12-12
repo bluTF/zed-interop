@@ -353,6 +353,25 @@ fn answers_navigation_requests_like_an_editor_expects() {
     assert_eq!(
         session.locations(
             "textDocument/definition",
+            at(native_methods, "cs_count_set", 0, 1)
+        ),
+        ["cpp/csharp/native.c:27:6"],
+        "P/Invoke -> argument of the macro generating the entry point"
+    );
+    assert_eq!(
+        session.locations(
+            "textDocument/definition",
+            at("cpp/csharp/native.c", "PAIR(count)", 0, 6)
+        ),
+        [
+            "csharp/Sample/Internal/NativeMethods.cs:44:31",
+            "csharp/Sample/Internal/NativeMethods.cs:47:32",
+        ],
+        "one macro argument -> both P/Invoke declarations"
+    );
+    assert_eq!(
+        session.locations(
+            "textDocument/definition",
             at("csharp/Sample/Mat.cs", "NativeMethods.cs_add", 0, 15)
         ),
         ["cpp/csharp/native.c:4:5"],

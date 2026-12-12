@@ -39,4 +39,10 @@ internal static partial class NativeMethods
 
     [DllImport(Lib, EntryPoint = Prefix + nameof(add))]
     public static extern int AddByConstant(int a, int b);
+
+    [LibraryImport(Lib)]
+    public static partial int cs_count_get();
+
+    [LibraryImport(Lib)]
+    public static partial void cs_count_set(int value);
 }

@@ -20,3 +20,8 @@ int cs_textW(const unsigned short* s) {
 int cs_exactW(const unsigned short* s) {
     return s != 0;
 }
+
+#define PAIR(name) \
+    int cs_##name##_get(void) { return 0; } \
+    void cs_##name##_set(int value) {}
+PAIR(count)

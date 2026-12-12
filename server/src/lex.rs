@@ -155,10 +155,21 @@ impl<'s> Tokens<'s> {
             .is_some_and(|token| token.flags & flag != 0)
     }
 
-    /// Drop directives before matching brackets, so scanners can see through
-    /// preprocessor branches without building the partner table twice.
-    pub(crate) fn without_directives(source: &'s str, mut tokens: Vec<Token>) -> Self {
-        tokens.retain(|token| token.kind != TokenKind::Directive);
+    /// Handle directives separately before matching brackets, so scanners can
+    /// see through preprocessor branches without building the partner table twice.
+    pub(crate) fn without_directives(
+        source: &'s str,
+        mut tokens: Vec<Token>,
+        mut directive: impl FnMut(usize, &'s str),
+    ) -> Self {
+        tokens.retain(|token| {
+            if token.kind != TokenKind::Directive {
+                return true;
+            }
+            let start = token.start as usize;
+            directive(start, &source[start..token.end as usize]);
+            false
+        });
         Self::new(source, tokens)
     }
 }

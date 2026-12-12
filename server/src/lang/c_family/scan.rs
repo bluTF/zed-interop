@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use super::lex;
+use super::macros::Macros;
 use crate::lex::{TokenKind, Tokens};
 use crate::model::{Item, Role, ScannedFile, Span, Visibility};
 
@@ -88,21 +89,23 @@ enum Block {
 /// - in a named namespace without `extern "C"`;
 /// - a macro invocation followed by a block (`TEST(a, b) {`, no return type).
 ///
-/// Preprocessor directives are ignored, so both `#if`/`#else` branches are seen, and an
-/// unmatched bracket only affects code up to the enclosing closing brace.
+/// Both `#if`/`#else` branches are seen. Local macros can supply pasted function names.
 pub(super) fn scan(_path: &Path, source: &str) -> ScannedFile {
     let items = definitions(source)
         .into_iter()
         .filter(|definition| definition.exported)
-        .map(|definition| Item {
-            role: Role::Export,
-            name: source[definition.name_span.clone()].to_string(),
-            symbol: Some(source[definition.name_span.clone()].to_string()),
-            name_span: definition.name_span,
-            visibility: Visibility::Public,
-            annotations: Vec::new(),
-            containers: Vec::new(),
-            string_spans: Vec::new(),
+        .map(|definition| {
+            let name = &source[definition.name_span.clone()];
+            Item {
+                role: Role::Export,
+                name: name.to_string(),
+                symbol: Some(definition.pasted.unwrap_or_else(|| name.to_string())),
+                name_span: definition.name_span,
+                visibility: Visibility::Public,
+                annotations: Vec::new(),
+                containers: Vec::new(),
+                string_spans: Vec::new(),
+            }
         })
         .collect();
     ScannedFile {
@@ -114,13 +117,23 @@ pub(super) fn scan(_path: &Path, source: &str) -> ScannedFile {
 /// A function definition (or a macro invocation shaped like one).
 pub(super) struct Definition {
     pub(super) name_span: Span,
+    /// Generated symbol, with the contributing macro argument as its source location.
+    pub(super) pasted: Option<String>,
     /// Whether its name is a C linker symbol.
     pub(super) exported: bool,
 }
 
 /// The function definitions of a C/C++ file, in source order.
 pub(super) fn definitions(source: &str) -> Vec<Definition> {
-    let tokens = Tokens::without_directives(source, lex::tokenize(source));
+    let mut macros = Macros::default();
+    let tokens = Tokens::without_directives(source, lex::tokenize(source), |start, text| {
+        macros.directive(start, text);
+    });
+    walk(&tokens, Some(&mut macros))
+}
+
+/// Inside a macro body, recognize pasted names but never expand another macro.
+pub(super) fn walk(tokens: &Tokens<'_>, mut macros: Option<&mut Macros<'_>>) -> Vec<Definition> {
     let mut definitions = Vec::new();
     // Enclosing blocks with the index of their closing brace, outermost first.
     let mut blocks: Vec<(Block, usize)> = Vec::new();
@@ -134,7 +147,7 @@ pub(super) fn definitions(source: &str) -> Vec<Definition> {
             // (such as one of two `#if` branches opening it) is searched as if it were not
             // there.
             if let Some(close) = tokens.partner(i) {
-                match block_kind(&tokens, i) {
+                match block_kind(tokens, i) {
                     Block::Other => {}
                     block => blocks.push((block, close)),
                 }
@@ -150,16 +163,29 @@ pub(super) fn definitions(source: &str) -> Vec<Definition> {
                 i += 2;
                 continue;
             };
-            let body = skip_trailer(&tokens, close + 1);
+            let body = skip_trailer(tokens, close + 1);
             if tokens.is_open(body, b'{') {
+                let first = if macros.is_none() {
+                    super::macros::name_start(tokens, i)
+                } else {
+                    i
+                };
                 definitions.push(Definition {
-                    name_span: tokens.span(i),
-                    exported: exports_symbol(&tokens, i, &blocks),
+                    name_span: tokens.span(first).start..tokens.span(i).end,
+                    pasted: None,
+                    exported: exports_symbol(tokens, first, &blocks),
                 });
                 // Skip the body (also of a macro invocation: it holds statements or the members
                 // of a class the macro declares); if it is unterminated, keep scanning inside it.
                 i = tokens.partner(body).unwrap_or(body) + 1;
                 continue;
+            }
+            if let Some(macros) = &mut macros
+                && blocks
+                    .iter()
+                    .all(|(block, _)| *block == Block::Linkage { c: true })
+            {
+                macros.expand(tokens, i, close, &mut definitions);
             }
         }
         i += 1;
