@@ -1,7 +1,7 @@
 //! The language server loop: keeps the index current and answers navigation requests.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,8 @@ pub(crate) fn run() -> Result<(), DynError> {
     let (initialize_id, initialize_params) = connection.initialize_start()?;
     let params: InitializeParams = serde_json::from_value(initialize_params)?;
 
-    let index = Index::scan(&workspace_roots(&params));
+    let roots = workspace_roots(&params);
+    let index = Index::scan(&roots);
     let result = InitializeResult {
         capabilities: capabilities(),
         server_info: Some(ServerInfo {
@@ -48,6 +49,7 @@ pub(crate) fn run() -> Result<(), DynError> {
 
     let mut server = Server {
         connection,
+        roots,
         index,
         documents: Documents::default(),
     };
@@ -63,6 +65,7 @@ pub(crate) fn run() -> Result<(), DynError> {
 
 struct Server {
     connection: Connection,
+    roots: Vec<PathBuf>,
     index: Index,
     documents: Documents,
 }
@@ -156,13 +159,14 @@ impl Server {
                     && let Some(path) = uri::to_path(&params.text_document.uri)
                 {
                     self.documents.open.remove(&path);
-                    self.reload_from_disk(&path);
+                    self.reload_from_disk(HashSet::from([path]));
                 }
             }
             DidChangeWatchedFiles::METHOD => {
                 if let Ok(params) =
                     serde_json::from_value::<DidChangeWatchedFilesParams>(notification.params)
                 {
+                    let mut reload = HashSet::new();
                     for change in params.changes {
                         let Some(path) = uri::to_path(&change.uri) else {
                             continue;
@@ -171,11 +175,13 @@ impl Server {
                             continue;
                         }
                         if change.typ == FileChangeType::DELETED {
+                            reload.remove(&path);
                             self.index.remove(&path);
                         } else {
-                            self.reload_from_disk(&path);
+                            reload.insert(path);
                         }
                     }
+                    self.reload_from_disk(reload);
                 }
             }
             _ => {}
@@ -197,10 +203,35 @@ impl Server {
         self.documents.open.insert(path, text);
     }
 
-    fn reload_from_disk(&mut self, path: &Path) {
-        match fs::read_to_string(path) {
-            Ok(source) => self.index.update(path, &source),
-            Err(_) => self.index.remove(path),
+    /// Reapply the startup walk's ignore rules, visiting only ancestors of changed paths.
+    /// Batch watcher events so shared directories are walked once.
+    fn reload_from_disk(&mut self, paths: HashSet<PathBuf>) {
+        for path in &paths {
+            self.index.remove(path);
+        }
+        let parents: HashSet<PathBuf> = paths
+            .iter()
+            .flat_map(|path| path.ancestors().skip(1).map(Path::to_owned))
+            .collect();
+        let mut roots = self.roots.iter().filter(|root| parents.contains(*root));
+        let Some(first) = roots.next() else { return };
+        let mut builder = ignore::WalkBuilder::new(first);
+        for root in roots {
+            builder.add(root);
+        }
+        builder.filter_entry(move |entry| {
+            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                parents.contains(entry.path())
+            } else {
+                paths.contains(entry.path())
+            }
+        });
+        for entry in builder.build().flatten() {
+            if entry.file_type().is_some_and(|kind| kind.is_file())
+                && let Ok(source) = fs::read_to_string(entry.path())
+            {
+                self.index.update(entry.path(), &source);
+            }
         }
     }
 
@@ -274,4 +305,48 @@ fn supports_watcher_registration(params: &InitializeParams) -> bool {
         .and_then(|workspace| workspace.did_change_watched_files.as_ref())
         .and_then(|watched_files| watched_files.dynamic_registration)
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn closing_and_watcher_updates_respect_ignore_rules() {
+        let root = std::env::temp_dir().join(format!("interop-ignore-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir(root.join("generated")).unwrap();
+        fs::write(root.join(".gitignore"), "generated/\n*.c\n!api.c\n").unwrap();
+        let ignored = root.join("generated/api.c");
+        let included = root.join("api.c");
+        let excluded = root.join("other.c");
+        fs::write(&ignored, "void ghost() {}").unwrap();
+        let mut server = Server {
+            connection: Connection::memory().0,
+            index: Index::scan(std::slice::from_ref(&root)),
+            roots: vec![root.clone()],
+            documents: Documents::default(),
+        };
+        let uri = uri::from_path(&ignored).unwrap();
+        assert!(server.index.file_id(&ignored).is_none());
+        server.document_changed(&uri, "void ghost() {}".into());
+        assert!(server.index.file_id(&ignored).is_some());
+        server.handle_notification(Notification::new(
+            DidCloseTextDocument::METHOD.into(),
+            json!({"textDocument": {"uri": uri}}),
+        ));
+        assert!(server.index.file_id(&ignored).is_none());
+
+        fs::write(&included, "void api() {}").unwrap();
+        fs::write(&excluded, "void other() {}").unwrap();
+        server.handle_notification(Notification::new(DidChangeWatchedFiles::METHOD.into(),
+            json!({"changes":[{"uri":uri,"type":2},
+              {"uri":uri::from_path(&included),"type":1},{"uri":uri::from_path(&excluded),"type":1}]})));
+        assert!(server.index.file_id(&ignored).is_none());
+        assert!(server.index.file_id(&excluded).is_none());
+        assert!(server.index.file_id(&included).is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
 }
