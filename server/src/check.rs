@@ -58,7 +58,12 @@ pub(crate) fn run(root: &Path, out: &mut dyn Write) -> io::Result<()> {
             entry.report.iter().map(move |stat| (id, stat))
         })
         .collect();
-    let import_side = |stat: &Stat| matches!(stat, Stat::Imports { .. } | Stat::ImportKeys { .. });
+    let import_side = |stat: &Stat| {
+        matches!(
+            stat,
+            Stat::Calls { .. } | Stat::Imports { .. } | Stat::ImportKeys { .. }
+        )
+    };
     let ordered: Vec<(ConnectionId, &Stat)> = stats
         .iter()
         .filter(|(_, stat)| import_side(stat))
@@ -70,6 +75,60 @@ pub(crate) fn run(root: &Path, out: &mut dyn Write) -> io::Result<()> {
     let mut printed = false;
     for (via, stat) in ordered {
         match *stat {
+            Stat::Calls {
+                language,
+                label,
+                unmatched,
+                external,
+                exports,
+                is_external,
+            } => {
+                let mut total = 0;
+                let mut unlinked = Vec::new();
+                let mut export_count = 0;
+                let mut outside = std::collections::BTreeMap::new();
+                for &id in &endpoints {
+                    let endpoint = index.endpoint(id);
+                    if !has_key_via(&endpoint.keys, via)
+                        || !index
+                            .file(id.file)
+                            .is_some_and(|file| lang::language(file.language).name == language)
+                    {
+                        continue;
+                    }
+                    if endpoint.role == Role::Export {
+                        // Only explicitly named exports carry a directive range.
+                        if !endpoint.key_ranges.is_empty() {
+                            export_count += 1;
+                        }
+                        continue;
+                    }
+                    if index.counterparts(id).is_empty() {
+                        if is_external(&endpoint.name) {
+                            *outside.entry(&endpoint.name).or_insert(0usize) += 1;
+                            continue;
+                        }
+                        unlinked.push((id, endpoint.name.clone()));
+                    }
+                    total += 1;
+                }
+                printed |= print_ratio(out, label, total, unlinked.len())?;
+                if !outside.is_empty() {
+                    let count = outside.values().sum::<usize>();
+                    let names = outside
+                        .iter()
+                        .map(|(name, n)| format!("{name} ({n})"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    writeln!(out, "{external}: {count} — {names}")?;
+                    printed = true;
+                }
+                if export_count > 0 {
+                    writeln!(out, "{exports}: {export_count}")?;
+                    printed = true;
+                }
+                unmatched_lists.push((unmatched, unlinked));
+            }
             Stat::Imports { label, unmatched } | Stat::Exports { label, unmatched } => {
                 let role = if matches!(stat, Stat::Imports { .. }) {
                     Role::Import

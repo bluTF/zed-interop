@@ -129,6 +129,11 @@ To turn Interop off for a language, exclude it from that language's servers.
 
 `interop-ls check [DIR]` reports how many declarations have an implementation and lists
 up to 50 unmatched entries per category. It omits categories with nothing to count.
+For cgo, each call site counts separately. If a common runtime function such as
+`free` has no workspace definition, `check` reports it as likely external and excludes
+it from the ratio. This classification uses a list of names. The call stays in
+`dump`, and a workspace implementation always takes precedence.
+
 For example, Skiko has both JNI and `@ExternalSymbolName` links.
 
 ```console

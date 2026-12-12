@@ -1,5 +1,7 @@
 Indexed 9 C/C++, 3 Java, 12 Kotlin, 2 Rust, 5 C# and 2 Go files in <time>.
 
+cgo calls with a workspace implementation: 5/5 (100.0%)
+Go functions exported via //export: 1
 JVM native declarations with an implementation: 17/21 (81.0%)
   @ExternalSymbolName targets found: 4/7 (57.1%)
 P/Invoke entry points found: 8/15 (53.3%)

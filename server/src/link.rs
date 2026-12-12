@@ -24,6 +24,16 @@ pub(crate) struct Connection {
 
 /// A `check` report line about the endpoints that hold a key via one connection.
 pub(crate) enum Stat {
+    /// Direct call sites. Separate likely external symbols only when no
+    /// workspace definition was found.
+    Calls {
+        language: &'static str,
+        label: &'static str,
+        unmatched: &'static str,
+        external: &'static str,
+        exports: &'static str,
+        is_external: fn(&str) -> bool,
+    },
     /// Imports with a key via this connection; linked = has any counterpart. The unmatched list
     /// shows the endpoint name.
     Imports {
@@ -140,7 +150,7 @@ pub(crate) mod tests {
                 let label = match stat {
                     Stat::Exports { label, unmatched } => format!("{label} {unmatched}"),
                     Stat::LinkedExports { label } => label.to_string(),
-                    Stat::Imports { .. } | Stat::ImportKeys { .. } => continue,
+                    Stat::Calls { .. } | Stat::Imports { .. } | Stat::ImportKeys { .. } => continue,
                 };
                 for language in crate::lang::LANGUAGES {
                     if language.abi == crate::model::Abi::C {

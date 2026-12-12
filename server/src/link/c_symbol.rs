@@ -1,13 +1,54 @@
 //! Plain C linkage: an item with a C-level symbol provides that symbol as a key.
 
-use super::Connection;
+use super::{Connection, Stat};
 use crate::model::{FileFacts, Item, KeySpace, Visibility};
 
 pub(crate) const CONNECTION: Connection = Connection {
     name: "c-symbol",
     keys,
-    report: &[],
+    report: &[Stat::Calls {
+        language: "Go",
+        label: "cgo calls with a workspace implementation",
+        unmatched: "Unresolved cgo calls",
+        external: "Likely external cgo calls (excluded from ratio)",
+        exports: "Go functions exported via //export",
+        is_external,
+    }],
 };
+
+// A conservative list of common C runtime functions. These names are
+// still indexed normally, including projects with their own allocators.
+fn is_external(name: &str) -> bool {
+    matches!(
+        name,
+        "malloc"
+            | "calloc"
+            | "realloc"
+            | "free"
+            | "aligned_alloc"
+            | "memcpy"
+            | "memmove"
+            | "memset"
+            | "memcmp"
+            | "strlen"
+            | "strcmp"
+            | "strcpy"
+            | "strncpy"
+            | "strdup"
+            | "fopen"
+            | "fclose"
+            | "fread"
+            | "fwrite"
+            | "puts"
+            | "printf"
+            | "fprintf"
+            | "snprintf"
+            | "abort"
+            | "exit"
+            | "getenv"
+            | "__lsan_do_leak_check"
+    )
+}
 
 fn keys(file: &FileFacts<'_>, item: &Item, out: &mut Vec<(KeySpace, String)>) {
     if item.visibility == Visibility::Header {

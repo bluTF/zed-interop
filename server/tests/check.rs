@@ -129,6 +129,21 @@ fn check_reports_only_what_a_project_uses() {
     );
 }
 
+#[test]
+fn cgo_reports_external_calls_only_when_the_workspace_has_no_target() {
+    let report = normalize_time(&run_in("check", "reports/cgo"));
+    assert_eq!(
+        report,
+        "Indexed 1 C/C++ and 1 Go files in <time>.\n\n\
+        cgo calls with a workspace implementation: 1/2 (50.0%)\n\
+        Likely external cgo calls (excluded from ratio): 1 — free (1)\n\n\
+        Unresolved cgo calls (1, first 1):\n  calls.go:12  missing\n"
+    );
+    let dump = run_in("dump", "reports/cgo");
+    assert!(dump.contains("import\tfree\tpublic\tkeys=free\tlinks=0"));
+    assert!(dump.contains("import\tmalloc\tpublic\tkeys=malloc\tlinks=1"));
+}
+
 /// `interop-ls check | head`: when the reader exits first, the report stops quietly with the
 /// status of a process killed by SIGPIPE.
 #[test]
