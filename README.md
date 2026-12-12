@@ -57,7 +57,8 @@ it until you close it.
   `vector_##T##_new`, navigation to `vector_int_new` lands on `int` in a call such as
   `DEFINE_VECTOR(int)` in the same file.
 - **Rust** recognizes `#[no_mangle]` and `#[export_name = "symbol"]`, including their
-  `#[unsafe(...)]` forms. Navigating from a renamed function uses its exported symbol.
+  `#[unsafe(...)]` forms. It also recognizes functions marked `#[ffi_export]` or
+  `#[safer_ffi::ffi_export]`. Navigating from a renamed function uses its exported symbol.
 - **C#** uses the `EntryPoint` of `[DllImport]` or `[LibraryImport]`, falling back to the
   method name when omitted. Interop resolves literals, `nameof`, and string constants in
   the same file. For `[DllImport]` without `ExactSpelling = true`, it also tries the Windows

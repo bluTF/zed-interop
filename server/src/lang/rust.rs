@@ -180,7 +180,7 @@ const MODIFIERS: &[&str] = &[
 ];
 
 /// Returns the functions with a body that are exported under an unmangled symbol: those with
-/// `#[no_mangle]` or `#[export_name = "…"]` (also wrapped in `unsafe(…)`). `extern "C"`
+/// `#[no_mangle]`, `#[ffi_export]` or `#[export_name = "…"]` (also wrapped in `unsafe(…)`). `extern "C"`
 /// alone does not export a function, because its symbol is still mangled; declarations in
 /// `extern` blocks have no body and are not exports either.
 fn scan(_path: &Path, source: &str) -> ScannedFile {
@@ -279,7 +279,12 @@ fn export_symbol<'s>(
         {
             (start, end) = (start + 2, end - 1);
         }
-        if end == start + 1 && tokens.is_ident(start, "no_mangle") {
+        if (end == start + 1 && matches!(tokens.ident(start), Some("no_mangle" | "ffi_export")))
+            || (end == start + 3
+                && tokens.is_ident(start, "safer_ffi")
+                && tokens.is_punct(start + 1, "::")
+                && tokens.is_ident(start + 2, "ffi_export"))
+        {
             exported = exported.or(Some(None));
         } else if end == start + 3
             && tokens.is_ident(start, "export_name")
@@ -375,6 +380,22 @@ mod tests {
 
     fn export(name: &str, symbol: &str) -> (String, String) {
         (name.to_string(), symbol.to_string())
+    }
+
+    #[test]
+    fn safer_ffi_exports_functions_with_bodies() {
+        assert_eq!(
+            exports(
+                r#"
+            #[ffi_export] fn plain() {}
+            #[safer_ffi::ffi_export] pub fn qualified() {}
+            #[ffi_export] struct Record;
+            #[other::ffi_export] fn unrelated() {}
+            #[ffi_export] fn prototype();
+        "#
+            ),
+            [export("plain", "plain"), export("qualified", "qualified")]
+        );
     }
 
     #[test]
