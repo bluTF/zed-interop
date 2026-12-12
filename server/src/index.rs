@@ -21,6 +21,7 @@ pub(crate) struct IndexedFile {
     /// `Some` (possibly empty) for languages resolved by package, `None` otherwise.
     pub(crate) package: Option<String>,
     pub(crate) endpoints: Vec<Endpoint>,
+    pub(crate) partial_types: Vec<(String, lsp_types::Range)>,
 }
 
 #[derive(Default)]
@@ -310,6 +311,11 @@ fn index_file(path: &Path, source: &str) -> Option<IndexedFile> {
         language: language_id,
         package,
         endpoints,
+        partial_types: scanned
+            .partial_types
+            .into_iter()
+            .map(|(name, span)| (name, lines.range(span.start, span.end)))
+            .collect(),
     })
 }
 

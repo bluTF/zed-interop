@@ -61,8 +61,8 @@ Placing the cursor on a symbol string (`@ExternalSymbolName("...")`, `EntryPoint
 
 - Not resolved: `RegisterNatives`, the Foreign Function & Memory API, `NativeLibrary.GetExport`,
   function pointers, and names produced by macros or constants of other files.
-- Callers are searched by name: Java/Kotlin in the same package, C# in the declaring file and calls
-  qualified with the declaring type (`NativeMethods.f(...)`).
+- Callers are searched by name: Java/Kotlin in the same package, C# in the declaring file, other parts
+  of a partial type, and calls qualified with the declaring type (`NativeMethods.f(...)`).
 - C/C++ is only the implementing side: a C call to a function exported from C# or Rust does not
   navigate.
 

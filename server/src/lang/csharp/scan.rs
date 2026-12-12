@@ -46,6 +46,8 @@ const MODIFIERS: &[&str] = &[
 pub(crate) fn scan(_path: &Path, source: &str) -> ScannedFile {
     let tokens = lex::lex(source).without(|token| token.kind == TokenKind::Directive);
     let mut items = Vec::new();
+    let mut partial_types = Vec::new();
+    let mut namespaces = Vec::new();
     // Enclosing type declarations with their name and the index of their closing brace,
     // outermost first.
     let mut types: Vec<(Container, &str, usize)> = Vec::new();
@@ -64,6 +66,21 @@ pub(crate) fn scan(_path: &Path, source: &str) -> ScannedFile {
     while i < tokens.len() {
         while types.last().is_some_and(|&(_, _, close)| close < i) {
             types.pop();
+        }
+        while namespaces.last().is_some_and(|&(_, close)| close < i) {
+            namespaces.pop();
+        }
+        // Keep namespace qualification for partial types, including file-scoped namespaces.
+        if tokens.is_ident(i, "namespace") {
+            let mut j = i + 1;
+            let mut name = String::new();
+            while j < tokens.len() && (tokens.ident(j).is_some() || tokens.is_punct(j, ".")) {
+                name.push_str(tokens.text(j));
+                j += 1;
+            }
+            if tokens.is_open(j, b'{') || tokens.is_punct(j, ";") {
+                namespaces.push((name, tokens.partner(j).unwrap_or(tokens.len())));
+            }
         }
         if tokens.is_ident(i, "const") {
             constants.extend(constants::declared_at(&tokens, i, &type_names(&types)));
@@ -94,6 +111,19 @@ pub(crate) fn scan(_path: &Path, source: &str) -> ScannedFile {
             }
         }
         if let Some((container, name, open)) = type_declaration(&tokens, i) {
+            if tokens.is_ident(i.wrapping_sub(1), "partial") {
+                let qualified = namespaces
+                    .iter()
+                    .map(|(ns, _)| ns.as_str())
+                    .chain(type_names(&types))
+                    .chain([name])
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let end = tokens
+                    .partner(open)
+                    .map_or(source.len(), |close| tokens.span(close).end);
+                partial_types.push((qualified, tokens.span(open).start..end));
+            }
             types.push((
                 container,
                 name,
@@ -112,6 +142,7 @@ pub(crate) fn scan(_path: &Path, source: &str) -> ScannedFile {
     }
     ScannedFile {
         package: Some(String::new()),
+        partial_types,
         items,
         ..ScannedFile::default()
     }

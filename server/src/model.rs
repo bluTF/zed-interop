@@ -99,6 +99,8 @@ pub(crate) struct ScannedFile {
     /// Package or namespace for languages resolved by `NameScope::Package`: `Some("")` for a
     /// file without a package clause, `None` for languages without packages.
     pub(crate) package: Option<String>,
+    /// Qualified names and body spans of partial types that share private members across files.
+    pub(crate) partial_types: Vec<(String, Span)>,
     /// File-level annotations.
     pub(crate) file_annotations: Vec<Annotation>,
     /// Items in source order (by `name_span.start`).

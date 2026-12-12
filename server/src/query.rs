@@ -13,7 +13,7 @@ use std::thread;
 
 use lsp_types::{Location, Position, Range, Uri};
 
-use crate::index::Index;
+use crate::index::{Index, IndexedFile};
 use crate::lang::{self, NameScope};
 use crate::lex;
 use crate::link;
@@ -146,15 +146,21 @@ fn resolve(
     match language.name_scope {
         NameScope::Package { group } => {
             let file_id = index.file_id(path)?;
-            let named = |file_id, include_private: bool| {
+            let current = index.file(file_id)?;
+            let named = |file_id, same_file: bool| {
                 let file = index.file(file_id).into_iter();
                 file.flat_map(move |file| {
                     file.endpoints
                         .iter()
                         .enumerate()
                         .filter(move |(_, endpoint)| {
-                            endpoint.name == name
-                                && (include_private || endpoint.visibility != Visibility::Private)
+                            if endpoint.name != name {
+                                return false;
+                            }
+                            endpoint.visibility != Visibility::Private
+                                || partial_scope(file, endpoint).map_or(same_file, |scope| {
+                                    inside_partial(current, scope, position)
+                                })
                         })
                         .map(move |(index, _)| EndpointId {
                             file: file_id,
@@ -166,7 +172,7 @@ fn resolve(
             if !same_file.is_empty() {
                 return Some(Resolution::Endpoints(same_file));
             }
-            let package = index.file(file_id)?.package.as_deref().unwrap_or("");
+            let package = current.package.as_deref().unwrap_or("");
             // A call that the language's caller search would not attribute to a declaration
             // of another file (`stream.Read(…)` for a C# `Read` declared in `Sys`, whose callers
             // there write `Sys.Read(…)`) does not resolve to it, so Go to Definition and Find
@@ -231,12 +237,33 @@ fn counterpart_ids(index: &Index, resolution: &Resolution) -> Vec<EndpointId> {
     }
 }
 
+/// A private member can also be used inside other parts of its declaring type.
+fn partial_scope<'a>(file: &'a IndexedFile, endpoint: &crate::model::Endpoint) -> Option<&'a str> {
+    let container = endpoint.container.as_deref()?;
+    file.partial_types
+        .iter()
+        .rev()
+        .find(|(name, range)| {
+            name.rsplit('.').next() == Some(container)
+                && range.start <= endpoint.name_range.start
+                && endpoint.name_range.end <= range.end
+        })
+        .map(|(name, _)| name.as_str())
+}
+
+fn inside_partial(file: &IndexedFile, scope: &str, position: Position) -> bool {
+    file.partial_types
+        .iter()
+        .any(|(name, range)| name == scope && range.start <= position && position < range.end)
+}
+
 /// A search for the calls of `name` in one file, with the language's `find_calls`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CallerSearch<'a> {
     file: FileId,
     name: &'a str,
     qualifier: Option<&'a str>,
+    private_scope: Option<&'a str>,
 }
 
 /// The caller searches of one file.
@@ -273,6 +300,11 @@ impl FileSearches<'_> {
                 find_calls(&source, search.name, search.qualifier)
                     .into_iter()
                     .map(|span| lines.range(span.start, span.end))
+                    .filter(|range| {
+                        search
+                            .private_scope
+                            .is_none_or(|scope| inside_partial(file, scope, range.start))
+                    })
                     .collect()
             })
             .collect();
@@ -286,16 +318,20 @@ impl FileSearches<'_> {
     }
 }
 
-/// The searches for the call sites of an endpoint: by name in its file and, unless it is
-/// private, in the other files of its package (sorted by path); none if its language does not
-/// search callers. In the declaring file the declaration itself is found too.
+/// Search the declaring file first, then visible files in path order. Private members
+/// can cross file boundaries only within the same partial type.
 fn caller_searches(index: &Index, id: EndpointId) -> Vec<CallerSearch<'_>> {
     let Some(file) = index.file(id.file) else {
         return Vec::new();
     };
     let endpoint = index.endpoint(id);
     let mut files = vec![id.file];
-    if endpoint.visibility != Visibility::Private
+    let private_scope = if endpoint.visibility == Visibility::Private {
+        partial_scope(file, endpoint)
+    } else {
+        None
+    };
+    if (endpoint.visibility != Visibility::Private || private_scope.is_some())
         && let NameScope::Package { group } = lang::language(file.language).name_scope
     {
         let package = file.package.as_deref().unwrap_or("");
@@ -310,14 +346,18 @@ fn caller_searches(index: &Index, id: EndpointId) -> Vec<CallerSearch<'_>> {
     files
         .into_iter()
         .filter(|file_id| {
-            index
-                .file(*file_id)
-                .is_some_and(|file| lang::language(file.language).find_calls.is_some())
+            index.file(*file_id).is_some_and(|target| {
+                lang::language(target.language).find_calls.is_some()
+                    && private_scope.is_none_or(|scope| {
+                        target.partial_types.iter().any(|(name, _)| name == scope)
+                    })
+            })
         })
         .map(|file_id| CallerSearch {
             file: file_id,
             name: &endpoint.name,
-            qualifier: if file_id == id.file {
+            private_scope,
+            qualifier: if file_id == id.file && private_scope.is_none() {
                 None
             } else {
                 endpoint.container.as_deref()
@@ -782,6 +822,45 @@ fn first() {}"#,
             workspace
                 .counterparts(lib, workspace.at(lib, "fn first", 0, 4))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn private_calls_stay_inside_the_same_partial_type() {
+        let mut workspace = Workspace::new();
+        let decl = "/w/Native.cs";
+        let user = "/w/Other.cs";
+        let c = "/w/read.c";
+        workspace.set(
+            decl,
+            r#"namespace A;
+partial class Sys {
+    [DllImport("n")] private static extern int Read();
+}"#,
+        );
+        workspace.set(
+            user,
+            r#"namespace A {
+    partial class Sys {
+        int F() => Read();
+        string G() => $"{Read()} {stream.Read()}";
+    }
+    class Other { int H() => Sys.Read(); }
+}
+namespace B { partial class Sys { int F() => Read(); } }"#,
+        );
+        workspace.set(c, "int Read() { return 1; }");
+        for i in 0..5 {
+            let found = workspace.counterparts(user, workspace.at(user, "Read", i, 1));
+            if i < 2 {
+                assert_eq!(found, ["/w/read.c:1:5"]);
+            } else {
+                assert!(found.is_empty(), "{i}: {found:?}");
+            }
+        }
+        assert_eq!(
+            workspace.references(c, workspace.at(c, "Read", 0, 1)),
+            ["/w/Native.cs:3:48", "/w/Other.cs:3:20", "/w/Other.cs:4:26"]
         );
     }
 
