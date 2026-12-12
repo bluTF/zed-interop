@@ -50,6 +50,10 @@ fn main() -> ExitCode {
                 .map(PathBuf::from)
                 .or_else(|| env::current_dir().ok())
                 .unwrap_or_default();
+            if let Err(error) = std::fs::read_dir(&root) {
+                eprintln!("{}: {}: {error}", env!("CARGO_PKG_NAME"), root.display());
+                return ExitCode::FAILURE;
+            }
             let mut out = BufWriter::new(io::stdout().lock());
             let written = if command == "check" {
                 check::run(&root, &mut out)

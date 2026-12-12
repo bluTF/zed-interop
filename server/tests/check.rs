@@ -173,3 +173,19 @@ fn closed_output_ends_quietly() {
         assert_eq!(stderr, "", "{subcommand}");
     }
 }
+
+#[test]
+fn rejects_missing_directories_and_regular_files() {
+    for command in ["check", "dump"] {
+        for path in ["missing-directory", "workspace.dump.txt"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_interop-ls"))
+                .arg(command)
+                .arg(fixtures().join(path))
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(path));
+        }
+    }
+}
