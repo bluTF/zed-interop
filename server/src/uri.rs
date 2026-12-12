@@ -7,9 +7,33 @@ use std::str::FromStr;
 use lsp_types::Uri;
 
 pub(crate) fn from_path(path: &Path) -> Option<Uri> {
-    let path = path.to_str()?;
-    let mut uri = String::with_capacity(path.len() + 7);
+    encode(path.to_str()?, cfg!(windows))
+}
+
+fn drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..])
+}
+
+fn encode(path: &str, windows: bool) -> Option<Uri> {
+    let normalized;
+    let path = if windows {
+        normalized = path.replace('\\', "/");
+        normalized.as_str()
+    } else {
+        path
+    };
+    let mut uri = String::with_capacity(path.len() + 8);
     uri.push_str("file://");
+    let path = if windows && drive_path(path) {
+        uri.push('/');
+        uri.push_str(&path[..2]);
+        &path[2..]
+    } else if windows {
+        // A UNC host is the authority in file://host/share/path.
+        path.strip_prefix("//").unwrap_or(path)
+    } else {
+        path
+    };
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
             uri.push(char::from(byte));
@@ -21,6 +45,10 @@ pub(crate) fn from_path(path: &Path) -> Option<Uri> {
 }
 
 pub(crate) fn to_path(uri: &Uri) -> Option<PathBuf> {
+    decode(uri, cfg!(windows)).map(PathBuf::from)
+}
+
+fn decode(uri: &Uri, windows: bool) -> Option<String> {
     let encoded = uri.as_str().strip_prefix("file://")?;
     let bytes = encoded.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -38,12 +66,42 @@ pub(crate) fn to_path(uri: &Uri) -> Option<PathBuf> {
             index += 1;
         }
     }
-    String::from_utf8(decoded).ok().map(PathBuf::from)
+    let mut path = String::from_utf8(decoded).ok()?;
+    if windows {
+        if path.strip_prefix('/').is_some_and(drive_path) {
+            path.remove(0);
+        } else if !path.starts_with('/') {
+            path.insert_str(0, "//");
+        }
+    }
+    Some(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_drive_paths_and_network_shares() {
+        for (path, expected, decoded) in [
+            (
+                r"C:\my project\ä#1.kt",
+                "file:///C:/my%20project/%C3%A4%231.kt",
+                "C:/my project/ä#1.kt",
+            ),
+            (
+                r"\\host\share\a b.cs",
+                "file://host/share/a%20b.cs",
+                "//host/share/a b.cs",
+            ),
+        ] {
+            let uri = encode(path, true).unwrap();
+            assert_eq!(uri.as_str(), expected);
+            assert_eq!(decode(&uri, true).unwrap(), decoded);
+        }
+        let uri = Uri::from_str("file:///c%3A/project/a.rs").unwrap();
+        assert_eq!(decode(&uri, true).unwrap(), "c:/project/a.rs");
+    }
 
     #[test]
     fn round_trips_paths_with_special_characters() {

@@ -18,10 +18,16 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace")
 }
 
-/// `file://` URI with the same percent-encoding as the server's `uri::from_path`.
+/// Fixture URI as supplied by an editor, including a percent-encoded Windows drive colon.
 fn uri(path: &Path) -> String {
     let mut uri = String::from("file://");
-    for byte in path.to_str().expect("UTF-8 fixture path").bytes() {
+    let path = path.to_str().expect("UTF-8 fixture path");
+    #[cfg(windows)]
+    let path = {
+        uri.push('/');
+        path.replace('\\', "/")
+    };
+    for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
             uri.push(char::from(byte));
         } else {
@@ -33,6 +39,10 @@ fn uri(path: &Path) -> String {
 
 fn path_of(uri: &str) -> PathBuf {
     let encoded = uri.strip_prefix("file://").expect("file URI");
+    #[cfg(windows)]
+    let encoded = encoded
+        .strip_prefix('/')
+        .expect("absolute Windows file URI");
     let bytes = encoded.as_bytes();
     let mut decoded = Vec::new();
     let mut index = 0;
