@@ -214,6 +214,34 @@ pub(crate) fn calls(tokens: &Tokens<'_>, name: &str) -> Vec<Span> {
         .collect()
 }
 
+/// Search each interpolation expression as code and translate its spans back to the file.
+/// Both lexers report nested holes too, so the callback only scans top-level tokens.
+pub(crate) fn calls_in_literal(
+    tokens: &Tokens<'_>,
+    i: usize,
+    name: &str,
+    holes: fn(&str) -> Vec<Span>,
+    search: impl Fn(&str) -> Vec<Span>,
+) -> Vec<Span> {
+    let literal = tokens.text(i);
+    let mut calls = Vec::new();
+    if literal.contains('$') && literal.contains(name) {
+        for hole in holes(literal) {
+            let Some(code) = literal.get(hole.clone()) else {
+                continue;
+            };
+            let start = tokens.span(i).start + hole.start;
+            calls.extend(
+                search(code)
+                    .into_iter()
+                    .map(|span| start + span.start..start + span.end),
+            );
+        }
+        calls.sort_unstable_by_key(|span| span.start);
+    }
+    calls
+}
+
 /// For a cursor at `offset` in the string literal at `literal` (a span of `source`): `name_at`
 /// applied to the innermost code hole of the literal that contains the cursor (`holes` are
 /// relative to the literal, such as the expressions of interpolations), or `None` if the cursor

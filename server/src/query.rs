@@ -559,6 +559,7 @@ static int helper() { return 0; }
                 "/w/kotlin/org/p/Paint.kt:9:5",
                 "/w/kotlin/org/p/Another.kt:3:17",
                 "/w/kotlin/org/p/User.kt:6:5",
+                "/w/kotlin/org/p/User.kt:7:16",
             ]
         );
         let private = workspace.at(JVM_CC, "Java_org_p_PaintKt_Paint_1nMake", 0, 0);

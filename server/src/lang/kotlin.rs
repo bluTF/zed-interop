@@ -40,7 +40,22 @@ fn name_at(source: &str, offset: usize) -> Option<NameAt> {
 /// Callers in Kotlin need not name the declaring class (top-level functions, members called on
 /// instances or within the class), so `_qualifier` is ignored.
 fn find_calls(source: &str, name: &str, _qualifier: Option<&str>) -> Vec<Span> {
-    crate::lex::calls(&lex(source), name)
+    let tokens = lex(source);
+    let mut calls = Vec::new();
+    for i in 0..tokens.len() {
+        if tokens.ident(i) == Some(name) && tokens.is_open(i + 1, b'(') {
+            calls.push(tokens.span(i));
+        } else if tokens.kind(i) == Some(TokenKind::Str) {
+            calls.extend(tokens::calls_in_literal(
+                &tokens,
+                i,
+                name,
+                lex::string_holes,
+                |code| tokens::calls(&lex(code), name),
+            ));
+        }
+    }
+    calls
 }
 
 #[cfg(test)]
@@ -93,13 +108,13 @@ mod tests {
     }
 
     #[test]
-    fn finds_calls_outside_comments_and_templates() {
+    fn finds_calls_in_code_and_templates() {
         let source =
             "fun f() {\n  g()\n  g ()\n  // g()\n  val s = \"${g()}\"\n  gg()\n  x.g()\n}\n";
         let calls: Vec<&str> = find_calls(source, "g", None)
             .into_iter()
             .map(|span| &source[span])
             .collect();
-        assert_eq!(calls, vec!["g", "g", "g"]);
+        assert_eq!(calls, vec!["g", "g", "g", "g"]);
     }
 }

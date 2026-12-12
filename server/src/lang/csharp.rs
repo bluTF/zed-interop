@@ -99,27 +99,53 @@ fn find_calls(source: &str, name: &str, qualifier: Option<&str>) -> Vec<Span> {
         {
             in_qualifier.push(tokens.partner(open).unwrap_or(tokens.len()));
         }
-        if tokens.ident(i) != Some(name) || !tokens.is_open(i + 1, b'(') {
-            continue;
-        }
-        let member = tokens.is_punct(i.wrapping_sub(1), ".");
-        // `int Read(…)` declares a method (an overload, say) rather than calling one.
-        let declaration = tokens
-            .ident(i.wrapping_sub(1))
-            .is_some_and(|word| !BEFORE_CALLS.contains(&word));
-        if declaration {
-            continue;
-        }
-        let found = match qualifier {
-            None => true,
-            Some(qualifier) if member => tokens.ident(i.wrapping_sub(2)) == Some(qualifier),
-            Some(_) => !in_qualifier.is_empty(),
-        };
-        if found {
+        let inside = !in_qualifier.is_empty();
+        if tokens.kind(i) == Some(TokenKind::Str) {
+            calls.extend(tokens::calls_in_literal(
+                &tokens,
+                i,
+                name,
+                lex::string_holes,
+                |code| {
+                    let inner = lex(code);
+                    (0..inner.len())
+                        .filter(|&j| is_call(&inner, j, name, qualifier, inside))
+                        .map(|j| inner.span(j))
+                        .collect()
+                },
+            ));
+        } else if is_call(&tokens, i, name, qualifier, inside) {
             calls.push(tokens.span(i));
         }
     }
     calls
+}
+
+fn is_call(
+    tokens: &tokens::Tokens<'_>,
+    i: usize,
+    name: &str,
+    qualifier: Option<&str>,
+    inside: bool,
+) -> bool {
+    if tokens.ident(i) != Some(name) || !tokens.is_open(i + 1, b'(') {
+        return false;
+    }
+    // A type before the name indicates a method declaration.
+    let before = i.wrapping_sub(1);
+    if tokens
+        .ident(before)
+        .is_some_and(|word| !BEFORE_CALLS.contains(&word))
+    {
+        return false;
+    }
+    match qualifier {
+        None => true,
+        Some(qualifier) if tokens.is_punct(before, ".") => {
+            tokens.ident(i.wrapping_sub(2)) == Some(qualifier)
+        }
+        Some(_) => inside,
+    }
 }
 
 #[cfg(test)]
@@ -165,14 +191,24 @@ mod tests {
     }
 
     #[test]
-    fn finds_calls_outside_comments_and_strings() {
+    fn finds_calls_in_code_and_interpolations() {
         let source = "g();\n  g();\n  N.g ();\n  // g()\n  var s = $\"{g()}\";\n  \
                       var t = \"g()\";\n  gg();\n  @g();\n  g<int>();\n}\n";
         assert_eq!(
             lines(source, find_calls(source, "g", None)),
-            vec![1, 2, 3, 8]
+            vec![1, 2, 3, 5, 8]
         );
         assert!(find_calls(source, "absent", None).is_empty());
+    }
+
+    #[test]
+    fn nested_interpolations_preserve_qualifiers_and_offsets() {
+        let source = r#"$"{{Sys.Read()}} {other.Read()} {$"{Sys.Read()}"}""#;
+        let start = source.rfind("Read").unwrap();
+        assert_eq!(
+            find_calls(source, "Read", Some("Sys")),
+            vec![start..start + 4]
+        );
     }
 
     /// 1-based line numbers of `spans`.

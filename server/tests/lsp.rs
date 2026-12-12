@@ -300,6 +300,7 @@ fn answers_navigation_requests_like_an_editor_expects() {
             "kotlin/org/p/Paint.kt:8:14",
             "kotlin/org/p/Paint.kt:12:5",
             "kotlin/org/p/PaintUser.kt:4:5",
+            "kotlin/org/p/PaintUser.kt:8:15",
         ],
         "C JNI function -> references"
     );
@@ -362,6 +363,7 @@ fn answers_navigation_requests_like_an_editor_expects() {
         ),
         [
             "csharp/Sample/Internal/NativeMethods.cs:12:30",
+            "csharp/Sample/Internal/NativeMethods.cs:33:30",
             "csharp/Sample/Exports.cs:11:58",
             "csharp/Sample/Internal/NativeMethods.Calls.cs:6:41",
             "csharp/Sample/Mat.cs:7:48",
