@@ -44,7 +44,7 @@ const MODIFIERS: &[&str] = &[
 /// callers searched in all C# files. The enclosing types are recorded, because callers in other
 /// files name the declaring type (`NativeMethods.f(…)`).
 pub(crate) fn scan(_path: &Path, source: &str) -> ScannedFile {
-    let tokens = lex::lex(source).without(|token| token.kind == TokenKind::Directive);
+    let tokens = Tokens::without_directives(source, lex::tokenize(source));
     let mut items = Vec::new();
     let mut partial_types = Vec::new();
     let mut namespaces = Vec::new();

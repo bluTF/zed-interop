@@ -155,14 +155,11 @@ impl<'s> Tokens<'s> {
             .is_some_and(|token| token.flags & flag != 0)
     }
 
-    /// The same tokens without those for which `drop` is true, with brackets matched anew.
-    pub(crate) fn without(self, drop: impl Fn(&Token) -> bool) -> Self {
-        let tokens = self
-            .tokens
-            .into_iter()
-            .filter(|token| !drop(token))
-            .collect();
-        Self::new(self.source, tokens)
+    /// Drop directives before matching brackets, so scanners can see through
+    /// preprocessor branches without building the partner table twice.
+    pub(crate) fn without_directives(source: &'s str, mut tokens: Vec<Token>) -> Self {
+        tokens.retain(|token| token.kind != TokenKind::Directive);
+        Self::new(source, tokens)
     }
 }
 

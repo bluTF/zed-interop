@@ -1,7 +1,7 @@
 //! The C# lexer: comments, preprocessor directives, every string literal form (regular,
 //! verbatim, interpolated with nested holes, raw and interpolated raw), characters and numbers.
 
-use crate::lex::{Builder, Cursor, TokenKind, Tokens, char_literal_length};
+use crate::lex::{Builder, Cursor, Token, TokenKind, Tokens, char_literal_length};
 use crate::model::Span;
 
 /// How deeply string literals may nest inside interpolation holes before a quote in a hole is
@@ -10,6 +10,10 @@ const MAX_NESTING: u32 = 32;
 
 /// Lexes C# source.
 pub(crate) fn lex(source: &str) -> Tokens<'_> {
+    Tokens::new(source, tokenize(source))
+}
+
+pub(super) fn tokenize(source: &str) -> Vec<Token> {
     let mut cursor = Cursor::new(source);
     let mut out = Builder::new();
     let mut holes = Vec::new();
@@ -73,7 +77,7 @@ pub(crate) fn lex(source: &str) -> Tokens<'_> {
         }
         line_start = false;
     }
-    Tokens::new(source, out.tokens)
+    out.tokens
 }
 
 /// Spans (relative to `literal`) of the expressions in the interpolation holes of a string

@@ -120,7 +120,7 @@ pub(super) struct Definition {
 
 /// The function definitions of a C/C++ file, in source order.
 pub(super) fn definitions(source: &str) -> Vec<Definition> {
-    let tokens = lex::lex(source).without(|token| token.kind == TokenKind::Directive);
+    let tokens = Tokens::without_directives(source, lex::tokenize(source));
     let mut definitions = Vec::new();
     // Enclosing blocks with the index of their closing brace, outermost first.
     let mut blocks: Vec<(Block, usize)> = Vec::new();

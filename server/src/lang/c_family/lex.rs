@@ -1,7 +1,7 @@
 //! The C, C++, Objective-C and CUDA lexer: preprocessor directives (with continuations),
 //! prefixed and raw string literals, character literals and pp-numbers with digit separators.
 
-use crate::lex::{Builder, Cursor, TokenKind, Tokens, char_literal_length};
+use crate::lex::{Builder, Cursor, Token, TokenKind, Tokens, char_literal_length};
 
 /// Encoding prefixes of string and character literals.
 const PREFIXES: &[&str] = &["u8", "u", "U", "L"];
@@ -12,6 +12,10 @@ const MAX_DELIMITER: usize = 16;
 
 /// Lexes C, C++, Objective-C or CUDA source.
 pub(crate) fn lex(source: &str) -> Tokens<'_> {
+    Tokens::new(source, tokenize(source))
+}
+
+pub(super) fn tokenize(source: &str) -> Vec<Token> {
     let mut cursor = Cursor::new(source);
     let mut out = Builder::new();
     // Whether only whitespace and block comments precede the cursor on its line.
@@ -80,7 +84,7 @@ pub(crate) fn lex(source: &str) -> Tokens<'_> {
         }
         line_start = false;
     }
-    Tokens::new(source, out.tokens)
+    out.tokens
 }
 
 /// Skips a preprocessor directive to the end of its line, following `\`-newline continuations.
