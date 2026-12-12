@@ -121,7 +121,8 @@ fn resolve(
     let language = lang::language(lang::for_path(path)?);
     let source = sources.read(path)?;
     let offset = LineIndex::new(&source).offset(position)?;
-    // A string literal that spells a key names its endpoint.
+    // A declaration or its symbol literal identifies an exact endpoint, even for
+    // overloads and functions exported under another name.
     if let Some(file_id) = index.file_id(path) {
         let spelled: Vec<EndpointId> = index
             .file(file_id)
@@ -129,7 +130,7 @@ fn resolve(
             .flat_map(|file| file.endpoints.iter().enumerate())
             .filter(|(_, endpoint)| {
                 let contains = |range: &Range| range.start <= position && position <= range.end;
-                endpoint.key_ranges.iter().any(contains)
+                contains(&endpoint.name_range) || endpoint.key_ranges.iter().any(contains)
             })
             .map(|(index, _)| EndpointId {
                 file: file_id,
@@ -746,6 +747,40 @@ static int helper() { return 0; }
                 "/w/cs/User.cs:2:42",
                 "/w/cs/User.cs:5:21",
             ]
+        );
+    }
+
+    #[test]
+    fn definitions_use_the_declared_symbol() {
+        let mut workspace = Workspace::new();
+        let cs = "/w/Native.cs";
+        let lib = "/w/lib.rs";
+        workspace.set(
+            cs,
+            r#"class N {
+    [DllImport("n", EntryPoint="first")] static extern void Run();
+    [DllImport("n", EntryPoint="second")] static extern void Run(int x);
+}"#,
+        );
+        workspace.set(
+            lib,
+            r#"#[unsafe(export_name="first")] fn local() {}
+#[no_mangle] fn second() {}
+fn first() {}"#,
+        );
+        for (i, name, export, import) in [
+            (0, "local", "/w/lib.rs:1:35", "/w/Native.cs:2:61"),
+            (1, "second", "/w/lib.rs:2:17", "/w/Native.cs:3:62"),
+        ] {
+            let from = workspace.at(cs, "Run", i, 3);
+            let to = workspace.at(lib, name, 0, 1);
+            assert_eq!(workspace.counterparts(cs, from), [export]);
+            assert_eq!(workspace.counterparts(lib, to), [import]);
+        }
+        assert!(
+            workspace
+                .counterparts(lib, workspace.at(lib, "fn first", 0, 4))
+                .is_empty()
         );
     }
 

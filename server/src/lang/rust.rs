@@ -23,7 +23,13 @@ pub(crate) const LANGUAGE: Language = Language {
 /// resolved through the index).
 fn name_at(source: &str, offset: usize) -> Option<NameAt> {
     let tokens = lex(source);
-    let name = tokens.ident(tokens.at(offset)?)?;
+    let i = tokens.at(offset)?;
+    let name = tokens.ident(i)?;
+    // Exported definitions are resolved by their indexed range before this fallback.
+    // A Rust function with a body left over here has no linker symbol of this name.
+    if tokens.is_ident(i.wrapping_sub(1), "fn") && has_body(&tokens, i + 1) {
+        return None;
+    }
     Some(NameAt {
         name: name.strip_prefix("r#").unwrap_or(name).to_string(),
     })
